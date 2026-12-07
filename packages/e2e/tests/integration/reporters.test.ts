@@ -1,7 +1,8 @@
 /**
  * Reporter objects end to end: one sees the event stream and the finished
- * run with resolvable artifact paths, and neither a throwing, a hanging, nor a
- * misbehaving reporter can touch the run's outcome.
+ * run with resolvable artifact paths, neither a throwing, a hanging, nor a
+ * misbehaving reporter can touch the run's outcome, and one the run gave up
+ * on is work left behind, which the CLI does not wait for.
  */
 
 import { existsSync, readFileSync } from 'node:fs';
@@ -10,7 +11,11 @@ import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest
 import { createFakeEngine } from '../helpers/fake-engine.ts';
 import { engineConfig } from '../helpers/fixture-config.ts';
 import { createProject, runExisting, type FixtureProject } from '../helpers/run-project.ts';
-import type { FinishedRun, Reporter, RunEvent } from '../../src/index.ts';
+import type { FinishedRun, Reporter, ReporterSummary, RunEvent } from '../../src/index.ts';
+
+// The built runner's flag. It stays set for the rest of the process, so only the first reporter given up on can show it.
+const abandonedModule = '@e2e-dev/core/lib/internal/abandoned';
+const { leftWorkBehind } = (await import(abandonedModule)) as typeof import('@e2e-dev/core/lib/internal/abandoned');
 
 const SUITE = `import { test, expect } from 'e2e';
 
@@ -35,7 +40,7 @@ describe('reporter objects', () => {
     vi.restoreAllMocks();
   });
 
-  it('receives the event stream and the finished run, whose artifact paths resolve', async () => {
+  it('receives the event stream and the finished run, whose artifact paths resolve, and leaves no work behind', async () => {
     const events: RunEvent[] = [];
     let finished: FinishedRun | undefined;
     const recording: Reporter = {
@@ -59,6 +64,7 @@ describe('reporter objects', () => {
     });
 
     expect(outcome.exitCode).toBe(0);
+    expect(leftWorkBehind()).toBe(false);
     expect(events[0]?.type).toBe('run-started');
     expect(events.at(-1)?.type).toBe('run-finished');
     expect(events.some((event) => event.type === 'test-finished')).toBe(true);
@@ -83,7 +89,47 @@ describe('reporter objects', () => {
     }
   }, 120_000);
 
-  it('warns on stderr for a throwing, hanging, or malformed reporter and leaves the outcome alone', async () => {
+  it('redacts the configured secrets, and fragments of them, in text a reporter brings from elsewhere', async () => {
+    const token = 'reporter-redact-token-42';
+    let redacted: string | undefined;
+    const outcome = await runExisting(project, {
+      config: {
+        ...engineConfig(createFakeEngine().engine),
+        tests: 'tests/**/*.e2e.ts',
+        secrets: { apiToken: token },
+        reporters: [{ name: 'reading', onRunFinished: async (run) => void (redacted = run.redact(`fill('${token}') then '${token.slice(3, 15)}'`)) }],
+        cache: 'off' as const,
+      },
+    });
+
+    expect(outcome.exitCode).toBe(0);
+    expect(redacted).toBeDefined();
+    expect(redacted).not.toContain(token.slice(3, 15));
+    expect(redacted).toContain('apiToken');
+  }, 120_000);
+
+  it('still calls a reporter when the run was forced to stop before reporting, so it can say how the run ended', async () => {
+    const stderr = vi.spyOn(process.stderr, 'write').mockImplementation(() => true);
+    const force = new AbortController();
+    force.abort();
+    let reported: { status: string; aborted: boolean } | undefined;
+    await runExisting(project, {
+      config: {
+        ...engineConfig(createFakeEngine().engine),
+        tests: 'tests/**/*.e2e.ts',
+        reporters: [{ name: 'uploading', onRunFinished: async (run, signal) => void (reported = { status: run.status, aborted: signal.aborted }) }],
+        cache: 'off' as const,
+      },
+      runOptions: { forceSignal: force.signal },
+    });
+
+    expect(reported).toEqual({ status: 'interrupted', aborted: false });
+    expect(leftWorkBehind()).toBe(false);
+    const written = stderr.mock.calls.map((call) => String(call[0])).join('');
+    expect(written).not.toContain('abandoned');
+  }, 120_000);
+
+  it('warns on stderr for a throwing, hanging, or malformed reporter, leaves the outcome alone, and records the hanging one as work left behind', async () => {
     const stderr = vi.spyOn(process.stderr, 'write').mockImplementation(() => true);
     const throwing: Reporter = {
       name: 'throwing',
@@ -138,6 +184,7 @@ describe('reporter objects', () => {
     expect(outcome.status).toBe('passed');
     // The budget running out aborts the reporter's own signal, so it can stop its work.
     expect(hangingSignal?.aborted).toBe(true);
+    expect(leftWorkBehind()).toBe(true);
     const written = stderr.mock.calls.map((call) => String(call[0])).join('');
     expect(written).toContain('e2e: reporter "throwing" failed: boom');
     expect(written).toContain('e2e: reporter "hanging" did not finish within 200ms');
@@ -152,14 +199,20 @@ describe('reporter objects', () => {
     expect(seen.at(-1)).toBe('run-finished');
   }, 120_000);
 
-  it('abandons a reporter when the run is forced to stop', async () => {
+  it('abandons a reporter a few seconds after the run is forced to stop', async () => {
     const stderr = vi.spyOn(process.stderr, 'write').mockImplementation(() => true);
     const force = new AbortController();
+    let forcedAt = 0;
+    let waited = 0;
     const uploading: Reporter = {
       name: 'uploading',
-      onRunFinished: () => {
+      onRunFinished: (_run, signal) => {
         // The second Ctrl-C lands while the upload is in flight.
-        setTimeout(() => force.abort(), 50);
+        setTimeout(() => {
+          forcedAt = Date.now();
+          force.abort();
+        }, 50);
+        signal.addEventListener('abort', () => void (waited = Date.now() - forcedAt));
         return new Promise(() => undefined);
       },
     };
@@ -178,5 +231,126 @@ describe('reporter objects', () => {
     expect(outcome.exitCode).toBe(0);
     const written = stderr.mock.calls.map((call) => String(call[0])).join('');
     expect(written).toContain('e2e: reporter "uploading" abandoned: the run was forced to stop');
+    // Far short of the 30s budget, and not at once.
+    expect(waited).toBeGreaterThanOrEqual(4_500);
+    expect(waited).toBeLessThan(30_000);
+  }, 120_000);
+
+  it('hands every onSummary the rows of every report file and onRunFinished, in reporters order', async () => {
+    const seen: Record<string, ReporterSummary> = {};
+    const summary = (name: string): Reporter => ({ name, onSummary: (rows) => void (seen[name] = rows) });
+    const uploading: Reporter = { name: 'uploading', onRunFinished: async () => [{ label: 'Results', text: 'https://example.test/runs/1' }] };
+    const outcome = await runExisting(project, {
+      config: {
+        ...engineConfig(createFakeEngine().engine),
+        tests: 'tests/**/*.e2e.ts',
+        reporters: [summary('socket'), 'junit', uploading, summary('overlay')],
+        cache: 'off' as const,
+      },
+    });
+
+    expect(outcome.exitCode).toBe(0);
+    const rows = [
+      { label: 'JUnit', text: path.join('.e2e', 'junit.xml') },
+      { label: 'Results', text: 'https://example.test/runs/1' },
+    ];
+    expect(seen).toEqual({ socket: rows, overlay: rows });
+  }, 120_000);
+
+  it('runs no reporter that shows the run on the terminal in a quiet run, and still runs one that prints a document', async () => {
+    const stdout = vi.spyOn(process.stdout, 'write').mockImplementation(() => true);
+    const shown = vi.fn();
+    const printed = vi.fn(async () => undefined);
+    try {
+      const outcome = await runExisting(project, {
+        config: {
+          ...engineConfig(createFakeEngine().engine),
+          tests: 'tests/**/*.e2e.ts',
+          reporters: [
+            { name: 'view', interactive: true, onEvent: () => undefined, onSummary: shown },
+            { name: 'document', onRunFinished: printed },
+          ],
+          cache: 'off' as const,
+        },
+      });
+
+      expect(outcome.exitCode).toBe(0);
+      expect(shown).not.toHaveBeenCalled();
+      expect(printed).toHaveBeenCalledOnce();
+    } finally {
+      stdout.mockRestore();
+    }
+  }, 120_000);
+
+  it('gives report files a few seconds after a forced stop, then gives up on them', async () => {
+    const stderr = vi.spyOn(process.stderr, 'write').mockImplementation(() => true);
+    const force = new AbortController();
+    let aborted = false;
+    let started = 0;
+    let waited = 0;
+    try {
+      const outcome = await runExisting(project, {
+        config: {
+          ...engineConfig(createFakeEngine().engine),
+          tests: 'tests/**/*.e2e.ts',
+          reporters: [
+            {
+              name: 'stuck',
+              reportFiles: (_run, signal) => {
+                // The clock runs from the call, which the forced stop came before.
+                started = Date.now();
+                signal.addEventListener('abort', () => {
+                  aborted = true;
+                  waited = Date.now() - started;
+                });
+                return new Promise<never>(() => undefined);
+              },
+            },
+          ],
+          cache: 'off' as const,
+        },
+        runOptions: { forceSignal: force.signal, onEvent: (event) => { if (event.type === 'run-finished') force.abort(); } },
+      });
+      expect(outcome.exitCode).toBe(0);
+      expect(stderr.mock.calls.map((call) => String(call[0])).join('')).toContain('e2e: reporter "stuck" abandoned: the run was forced to stop');
+    } finally {
+      stderr.mockRestore();
+    }
+    // Far short of the one-minute budget, and not at once.
+    expect(waited).toBeGreaterThanOrEqual(4_500);
+    expect(waited).toBeLessThan(30_000);
+    expect(aborted).toBe(true);
+  }, 120_000);
+
+  it('writes report files after a forced stop, but never over report.json', async () => {
+    const stderr = vi.spyOn(process.stderr, 'write').mockImplementation(() => true);
+    const force = new AbortController();
+    // The second Ctrl-C lands once the report is on disk, before the reporters finish.
+    const forceAtFinish = (event: RunEvent): void => {
+      if (event.type === 'run-finished') force.abort();
+    };
+    const outcome = await runExisting(project, {
+      config: {
+        ...engineConfig(createFakeEngine().engine),
+        tests: 'tests/**/*.e2e.ts',
+        reporters: [
+          {
+            name: 'pages',
+            reportFiles: (run) => [
+              { path: 'reports/run.txt', content: run.report.run.status },
+              { path: path.join(run.outputDir, 'report.json'), content: 'clobbered' },
+            ],
+          },
+        ],
+        cache: 'off' as const,
+      },
+      runOptions: { forceSignal: force.signal, onEvent: forceAtFinish },
+    });
+
+    expect(force.signal.aborted).toBe(true);
+    expect(readFileSync(path.join(project.dir, 'reports', 'run.txt'), 'utf8')).toBe(outcome.report.run.status);
+    expect(JSON.parse(readFileSync(outcome.reportPath!, 'utf8'))).toEqual(outcome.report);
+    const written = stderr.mock.calls.map((call) => String(call[0])).join('');
+    expect(written).toContain(`e2e: reporter "pages" cannot write ${path.join(project.dir, '.e2e', 'report.json')}: it is the run's report`);
   }, 120_000);
 });

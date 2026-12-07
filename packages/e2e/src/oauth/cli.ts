@@ -4,14 +4,16 @@
  * the flags commander parsed.
  */
 
-import { spawn } from 'node:child_process';
 import * as clack from '@clack/prompts';
 import pc from 'picocolors';
-import { sanitizeText } from '../internal/errors.ts';
+import { sanitizeText } from '@e2e-dev/core/lib/internal/errors';
+import { spawnBrowserCommand } from '../internal/open-browser.ts';
+import { browserCommand } from './browser.ts';
 import { OAuthError } from './errors.ts';
 import { login, logout } from './login.ts';
 import { listModels } from './models.ts';
-import { PROVIDER_IDS, getProvider, isProviderId, type LoginOptionsById, type ProviderId } from './providers.ts';
+import { PROVIDER_IDS, canonicalProviderId } from './provider-ids.ts';
+import { apiKeyFor, getProvider, isProviderId, type LoginOptionsById, type ProviderId } from './providers.ts';
 import { defaultCredentialStore } from './store.ts';
 import type { OAuthLoginCallbacks, SubscriptionModel } from './types.ts';
 
@@ -72,18 +74,20 @@ export async function runLogout(providerId: string | undefined, io: CliIo = defa
 }
 
 /**
- * Lists the models `providerId`'s login serves; without one, every stored
- * login in turn, one provider's failure leaving the others listed. One line
- * per model: the id a config passes to the constructor, the vendor's name for
- * it, and what the vendor says about it. Vendor text is untrusted and has its
- * terminal controls stripped. `list` is a test seam.
+ * Lists the models `providerId`'s login or API key serves; without one,
+ * every stored login and set API key in turn, one provider's failure leaving
+ * the others listed. One line per model: the id a config passes to the
+ * constructor, the vendor's name for it, and what the vendor says about it.
+ * Vendor text is untrusted and has its terminal controls stripped. `list` is
+ * a test seam.
  */
 export async function runModels(providerId: string | undefined, io: CliIo = defaultIo(), list: (id: ProviderId) => Promise<SubscriptionModel[]> = listModels): Promise<number> {
   return report(io, async () => {
     let ids: readonly ProviderId[];
     if (providerId === undefined || providerId === '') {
-      ids = [...(await signedIn()).keys()];
-      if (ids.length === 0) throw new OAuthError('NOT_LOGGED_IN', `no login is stored; sign in with e2e login <${PROVIDER_IDS.join('|')}>`);
+      const stored = await signedIn();
+      ids = PROVIDER_IDS.filter((id) => stored.has(id) || apiKeyFor(id) !== undefined);
+      if (ids.length === 0) throw new OAuthError('NOT_LOGGED_IN', `no login is stored; sign in with e2e login <${PROVIDER_IDS.join('|')}>${apiKeyHint()}`);
     } else {
       ids = [requireProvider(providerId)];
     }
@@ -122,6 +126,12 @@ function printModels(io: CliIo, id: ProviderId, models: readonly SubscriptionMod
   }
 }
 
+/** The API key variables that stand in for a login, as a suffix to the sign-in hint. */
+function apiKeyHint(): string {
+  const variables = PROVIDER_IDS.flatMap((id) => getProvider(id).apiKeyEnv ?? []);
+  return variables.length === 0 ? '' : `, or set ${variables.join(' or ')}`;
+}
+
 /** The providers with a stored login, and how each one stands. */
 async function signedIn(): Promise<Map<ProviderId, string>> {
   const store = defaultCredentialStore();
@@ -135,9 +145,9 @@ async function signedIn(): Promise<Map<ProviderId, string>> {
 
 const PROVIDER_HINTS: Record<ProviderId, string> = {
   openai: 'ChatGPT Plus/Pro, the Codex sign-in',
-  'github-copilot': 'GitHub Copilot: OpenAI, Anthropic, Google, and SpaceXAI models',
+  'github-copilot': 'GitHub Copilot: OpenAI, Anthropic, Google, and SpaceXSI models',
   'opencode-console': 'your OpenCode Console workspace',
-  spacexai: 'SuperGrok or X Premium+',
+  spacexsi: 'SuperGrok or X Premium+',
 };
 
 /** A terminal picker over providers; without a terminal the provider has to be named. */
@@ -177,8 +187,9 @@ async function report(io: CliIo, run: () => Promise<number | undefined>): Promis
 }
 
 function requireProvider(id: string): ProviderId {
-  if (!isProviderId(id)) throw new OAuthError('MISCONFIGURED', `name a provider: ${PROVIDER_IDS.join(', ')}`);
-  return id;
+  const canonical = canonicalProviderId(id);
+  if (!isProviderId(canonical)) throw new OAuthError('MISCONFIGURED', `name a provider: ${PROVIDER_IDS.join(', ')}`);
+  return canonical;
 }
 
 /** The provider's own login options from the shared flags; flags meant for another provider are ignored. */
@@ -211,12 +222,15 @@ function terminalCallbacks(providerName: string, io: CliIo, signal: AbortSignal)
   const callbacks: OAuthLoginCallbacks = {
     signal,
     onAuth(info) {
+      // The URL gets a line of its own with no guide: clack.note would wrap it and border each piece, and a leading bar rides along with a line copy.
       if (io.isTTY) {
-        clack.note(info.userCode === undefined ? info.url : `${info.url}\n\nCode: ${info.userCode}`, info.userCode === undefined ? 'Open this page' : 'Open this page and enter the code');
+        clack.log.step(`Opening your browser. If it does not open, use this link${info.userCode === undefined ? '' : ' and enter the code'}:`);
+        clack.log.message(info.url, { withGuide: false, spacing: 0 });
+        if (info.userCode !== undefined) clack.log.message(`Code: ${pc.bold(info.userCode)}`);
+        clack.log.message(pc.dim(info.instructions));
       } else {
-        io.stdout.write(`${info.url}\n${info.userCode === undefined ? '' : `Code: ${info.userCode}\n`}`);
+        io.stdout.write(`${info.url}\n${info.userCode === undefined ? '' : `Code: ${info.userCode}\n`}${info.instructions}\n`);
       }
-      io.stdout.write(`${info.instructions}\n`);
       (io.openUrl ?? openInBrowser)(info.url);
       spinner?.start('Waiting for the sign-in to finish');
     },
@@ -252,17 +266,6 @@ function defaultIo(): CliIo {
 
 /** Best effort: the URL is printed regardless, so a failure to open a browser is not an error. */
 function openInBrowser(url: string): void {
-  const [command, args] =
-    process.platform === 'darwin'
-      ? ['open', [url]]
-      : process.platform === 'win32'
-        ? ['cmd', ['/c', 'start', '', url.replaceAll('&', '^&')]]
-        : ['xdg-open', [url]];
-  try {
-    const child = spawn(command, args, { stdio: 'ignore', detached: true });
-    child.on('error', () => {});
-    child.unref();
-  } catch {
-    // The printed URL is the fallback.
-  }
+  const command = browserCommand(process.platform, url);
+  if (command !== undefined) spawnBrowserCommand(command);
 }

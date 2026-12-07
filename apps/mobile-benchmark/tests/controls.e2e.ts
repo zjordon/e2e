@@ -5,6 +5,8 @@
  * assertion pairs with the status line the app prints.
  */
 
+import { existsSync, readFileSync } from 'node:fs';
+import { isAbsolute } from 'node:path';
 import type { Screen } from 'e2e';
 import { expect, openScenario, test } from './fixtures.ts';
 
@@ -58,6 +60,19 @@ test.describe('control inventory', () => {
     expect(await screen.getByTestId('name-input').getAttribute('placeholder')).toBe('Type your name');
   });
 
+  test('getAttribute reads the label, resource id, and class an Appium suite asks for', async ({ platform, screen }) => {
+    const field = screen.getByTestId('name-input');
+    expect(await field.getAttribute('resource-id')).toBe('name-input');
+    await expect(field).toHaveAttribute('label', 'Name field');
+    if (platform === 'ios') {
+      await expect(field).toHaveAttribute('class', 'TextField');
+      expect(await field.getAttribute('content-desc')).toBeNull();
+    } else {
+      await expect(field).toHaveAttribute('class', 'android.widget.EditText');
+      await expect(field).toHaveAttribute('content-desc', 'Name field');
+    }
+  });
+
   // The keyboard stays up on purpose: Return on a secure field makes iOS
   // offer to save the password, a sheet the next test never sees because
   // every attempt relaunches the app.
@@ -75,6 +90,19 @@ test.describe('control inventory', () => {
     await expect(screen.getByTestId('key-status')).toHaveText('key: a');
     await expect(key).toHaveValue('a');
     await key.press('Enter');
+    await expect(screen.getByTestId('key-status')).toHaveText('key: Enter');
+  });
+
+  test('device.keyboard types into the focused field and Backspace deletes', async ({ device, screen }) => {
+    const key = screen.getByTestId('key-input');
+    await key.tap();
+    await device.keyboard.type('abc');
+    await expect(key).toHaveValue('abc');
+    await device.keyboard.press('Backspace');
+    await expect(key).toHaveValue('ab');
+    await key.press('Backspace');
+    await expect(key).toHaveValue('a');
+    await device.keyboard.press('Enter');
     await expect(screen.getByTestId('key-status')).toHaveText('key: Enter');
   });
 
@@ -331,6 +359,15 @@ test.describe('control inventory', () => {
     await expect(screen.getByTestId('gesture-status')).toHaveText('gesture: double tap');
   });
 
+  // tap({ count: 3 }) is agent-device's press with count 3: three presses at
+  // the double-tap cadence. The scenario counts what arrives; the 300 ms
+  // window is left alone, since iOS lands presses about 285 ms apart.
+  test('tap({ count: 3 }) lands three presses', async ({ screen }) => {
+    await showSection(screen, 'Gestures');
+    await screen.getByRole('button', 'Double-tap me').tap({ count: 3 });
+    await expect(screen.getByTestId('tap-count')).toContainText('3 taps');
+  });
+
   // Android bounds and points are the screen's physical pixels: agent-device
   // 0.21.15 reports the emulator's display density in its snapshot metadata,
   // but rects and points stay physical pixels and the engine does not scale
@@ -387,9 +424,28 @@ test.describe('control inventory', () => {
     expect(ambiguous?.code).toBe('LOCATOR_AMBIGUOUS');
   });
 
+  test('a clip cuts the screen as a locator screenshot cuts its match, and a full page is refused', async ({ app, screen }) => {
+    const header = screen.getByTestId('inventory-header');
+    // Both are cut from the device's screenshot at its own density, so a still header comes out the same bytes. Right
+    // after the scenario opens, its push transition can still move and repaint the header, so each round measures it again.
+    await expect.poll(async () => {
+      const box = await header.boundingBox();
+      if (box === null) return false;
+      const clipped = await app.screenshot('header-clip', { clip: box });
+      const matched = await header.screenshot('header-match');
+      return readFileSync(clipped).equals(readFileSync(matched));
+    }, { timeout: 15_000 }).toBe(true);
+    expect(await rejection(app.screenshot({ clip: { x: 0, y: 100_000, width: 10, height: 10 } }))).toMatchObject({ code: 'INVALID_ARGUMENT' });
+    // A device screen has no page past it to capture.
+    expect(await rejection(app.screenshot({ fullPage: true }))).toMatchObject({ code: 'UNSUPPORTED_CAPABILITY' });
+    expect(await rejection(expect(screen).toHaveScreenshot('inventory-page', { fullPage: true }))).toMatchObject({ code: 'UNSUPPORTED_CAPABILITY' });
+  });
+
   test('screenshot, restart, and clearState reopen the app on its home list', async ({ app, screen }) => {
     const shot = await app.screenshot('inventory');
-    expect(shot).toMatch(/^screenshots\/\d{3}-inventory\.png$/);
+    expect(isAbsolute(shot)).toBe(true);
+    expect(shot).toMatch(/[\\/]screenshots[\\/]\d{3}-inventory\.png$/);
+    expect(existsSync(shot)).toBe(true);
 
     await app.restart();
     await expect(screen.getByTestId('Login Form')).toBeVisible();
@@ -424,6 +480,9 @@ test.describe('refusals', () => {
     const named = await rejection(row.press('Escape'));
     expect(named?.code).toBe('UNSUPPORTED_CAPABILITY');
     expect(named?.message).toContain('cannot press Escape');
+    const tab = await rejection(row.press('Tab'));
+    expect(tab?.code).toBe('UNSUPPORTED_CAPABILITY');
+    expect(tab?.message).toContain('cannot press Tab');
   });
 
   test('a missing locator fails as not found once its timeout passes', async ({ screen }) => {

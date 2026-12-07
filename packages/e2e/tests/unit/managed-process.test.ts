@@ -5,11 +5,38 @@ import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { InfrastructureError } from '../../src/internal/errors.ts';
-import { ManagedProcess } from '../../src/run/managed-process.ts';
-import type { CommandConfig } from '../../src/types.ts';
+import { InfrastructureError } from '@e2e-dev/core/lib/internal/errors';
+import { ManagedProcess, stopsSettled } from '@e2e-dev/core/lib/run/managed-process';
+import type { SpawnedCommand } from '@e2e-dev/core/lib/config/command';
+import { freePort } from '../helpers/free-port.ts';
 
 describe('ManagedProcess', () => {
+  it('does not report planned shutdown or a successful one-shot command as an unexpected exit', async () => {
+    const unexpectedExit = vi.fn();
+    const port = await freePort();
+    const app = new ManagedProcess('app.command', {
+      executable: process.execPath,
+      args: ['-e', `require('node:http').createServer((_request, response) => response.end('ready')).listen(${port}, '127.0.0.1');`],
+      shutdownTimeout: 1_000,
+    }, process.cwd(), { readyUrl: `http://127.0.0.1:${port}/` }, { unexpectedExit });
+    try {
+      await app.stop();
+      await app.start();
+    } finally {
+      await app.stop();
+    }
+    const oneShot = new ManagedProcess('setup', {
+      executable: process.execPath,
+      args: ['-e', 'process.exit(0)'],
+    }, process.cwd(), { waitForExit: true }, { unexpectedExit });
+    try {
+      await oneShot.start();
+    } finally {
+      await oneShot.stop();
+    }
+    expect(unexpectedExit).not.toHaveBeenCalled();
+  });
+
   it.each(['preflight', 'startup'] as const)('cancels an in-flight %s readiness probe', async (phase) => {
     let probing!: () => void;
     const probeStarted = new Promise<void>((resolve) => { probing = resolve; });
@@ -72,6 +99,84 @@ describe('ManagedProcess', () => {
     await app.start(controller.signal);
     expect(Date.now() - startedAt).toBeLessThan(5_000);
     await app.stop();
+  }, 20_000);
+
+  // Windows has no SIGTERM a process can ignore: the stop ends it at once.
+  it.skipIf(process.platform === 'win32')('keeps stopsSettled pending until a stop force-kills a process that ignores SIGTERM at shutdownTimeout', async () => {
+    const port = await freePort();
+    const app = new ManagedProcess(
+      'app.command',
+      {
+        executable: process.execPath,
+        args: ['-e', `process.on('SIGTERM', () => {}); require('node:http').createServer((request, response) => response.end()).listen(${port}, '127.0.0.1');`],
+        startupTimeout: 10_000,
+        shutdownTimeout: 500,
+      },
+      process.cwd(),
+      { readyUrl: `http://127.0.0.1:${port}/` },
+    );
+    await app.start(new AbortController().signal);
+    const stopped = app.stop();
+    let settled = false;
+    const settling = stopsSettled().then(() => {
+      settled = true;
+    });
+    await new Promise((resolve) => setTimeout(resolve, 200));
+    expect(settled).toBe(false);
+    await stopped;
+    await settling;
+    expect(settled).toBe(true);
+  }, 20_000);
+
+  it.skipIf(process.platform === 'win32')('waits for an in-flight stop when stop is called a second time concurrently', async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'e2e-mp-stop-race-'));
+    const stoppingFile = path.join(dir, 'stopping');
+    const releaseFile = path.join(dir, 'release');
+    const stoppedFile = path.join(dir, 'stopped');
+    const port = await freePort();
+    const app = new ManagedProcess(
+      'app.command',
+      {
+        executable: process.execPath,
+        args: ['-e', `
+          const fs = require('node:fs');
+          process.on('SIGTERM', () => {
+            fs.writeFileSync(${JSON.stringify(stoppingFile)}, '1');
+            const timer = setInterval(() => {
+              if (!fs.existsSync(${JSON.stringify(releaseFile)})) return;
+              clearInterval(timer);
+              fs.writeFileSync(${JSON.stringify(stoppedFile)}, '1');
+              process.exit(0);
+            }, 10);
+          });
+          require('node:http').createServer((_request, response) => response.end()).listen(${port}, '127.0.0.1');
+        `],
+        startupTimeout: 10_000,
+        shutdownTimeout: 10_000,
+      },
+      dir,
+      { readyUrl: `http://127.0.0.1:${port}/` },
+    );
+    try {
+      await app.start(new AbortController().signal);
+      const firstStop = app.stop();
+      await expect.poll(() => fs.existsSync(stoppingFile), { timeout: 5_000 }).toBe(true);
+      let secondReturned = false;
+      const secondStop = app.stop().then(() => {
+        secondReturned = true;
+      });
+      await new Promise((resolve) => setTimeout(resolve, 150));
+      expect(secondReturned).toBe(false);
+      expect(fs.existsSync(stoppedFile)).toBe(false);
+      fs.writeFileSync(releaseFile, '1');
+      await Promise.all([firstStop, secondStop]);
+      expect(secondReturned).toBe(true);
+      expect(fs.existsSync(stoppedFile)).toBe(true);
+    } finally {
+      fs.writeFileSync(releaseFile, '1');
+      await app.stop();
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
   }, 20_000);
 });
 
@@ -161,7 +266,7 @@ describe('ManagedProcess stall diagnostics', () => {
   });
   const log = path.join('out', 'services.log');
   /** A budget of one second on a fake clock: the test lets the child print, then moves the clock past it. */
-  const stalled = (script: string, extra: Partial<CommandConfig> = {}): CommandConfig => ({
+  const stalled = (script: string, extra: Partial<SpawnedCommand> = {}): SpawnedCommand => ({
     executable: process.execPath,
     args: ['-e', script],
     startupTimeout: 1_000,
@@ -231,12 +336,155 @@ describe('ManagedProcess stall diagnostics', () => {
     expect(notices).toEqual([]);
   });
 
-  it('keeps the last 20 lines only', async () => {
+  it('quotes every line the command appended when the log since it started fits both windows', async () => {
     const lines = Array.from({ length: 25 }, (_, i) => `line ${i + 1}`);
     const app = new ManagedProcess('service "compose"', stalled(printThen(lines), { log }), dir, { waitForExit: true });
     const failure = await failureOf(app, 'line 25');
     const quoted = failure.message.split('\n').slice(2);
-    expect(quoted).toEqual(lines.slice(5).map((line) => `  ${line}`));
+    expect(quoted).toEqual(lines.map((line) => `  ${line}`));
+  });
+
+  it('quotes the first and last 20 lines, and only those, of a log longer than both windows', async () => {
+    const lines = Array.from({ length: 300 }, (_, i) => `line ${String(i + 1).padStart(3, '0')} ${'x'.repeat(40)}`);
+    const app = new ManagedProcess('service "compose"', stalled(printThen(lines), { log }), dir, { waitForExit: true });
+    const failure = await failureOf(app, lines[lines.length - 1]!);
+    const quoted = failure.message.split('\n').slice(2);
+    expect(quoted).toHaveLength(41);
+    expect(quoted.slice(0, 20)).toEqual(lines.slice(0, 20).map((line) => `  ${line}`));
+    expect(quoted[20]).toBe('  [startup output omitted]');
+    expect(quoted.slice(21)).toEqual(lines.slice(-20).map((line) => `  ${line}`));
+  });
+
+  it('quotes whole lines only when the windows cut inside a line at either edge', async () => {
+    // Long lines come back as one long command line, so the child builds them.
+    const lines = Array.from({ length: 60 }, (_, i) => `line ${String(i + 1).padStart(2, '0')} ${'y'.repeat(280)}`);
+    const script = [
+      `const pad = 'y'.repeat(280)`,
+      `for (let i = 1; i <= 60; i++) process.stdout.write('line ' + String(i).padStart(2, '0') + ' ' + pad + '\\n')`,
+      'setInterval(() => {}, 1000)',
+    ].join('; ');
+    const app = new ManagedProcess('service "compose"', stalled(script, { log }), dir, { waitForExit: true });
+    const failure = await failureOf(app, lines[lines.length - 1]!);
+    const quoted = failure.message.split('\n').slice(2);
+    const printed = quoted.filter((line) => line !== '  [startup output omitted]').map((line) => line.slice(2));
+    for (const line of printed) expect(lines).toContain(line);
+    expect(quoted).toContain('  [startup output omitted]');
+    expect(printed[0]).toBe(lines[0]);
+    expect(printed[printed.length - 1]).toBe(lines[lines.length - 1]);
+  });
+
+  it('keeps the complete line before a whitespace fragment the head window cut into', async () => {
+    // The head window ends 9 bytes into this line's indent, so the fragment it
+    // cut is whitespace alone: filtering empty lines first would drop it, and
+    // the pop that removes the fragment would then take the fatal line above it.
+    const fatal = `fatal: ${'x'.repeat(4_080)}`;
+    const lines = [
+      fatal,
+      '            at Object.<anonymous> (/app/server.js:12:3)',
+      ...Array.from({ length: 200 }, (_, i) => `watcher: rebuilt module ${i + 1}`),
+    ];
+    const script = [
+      `process.stdout.write('fatal: ' + 'x'.repeat(4080) + '\\n')`,
+      `process.stdout.write('            at Object.<anonymous> (/app/server.js:12:3)\\n')`,
+      `for (let i = 1; i <= 200; i++) process.stdout.write('watcher: rebuilt module ' + i + '\\n')`,
+      'setInterval(() => {}, 1000)',
+    ].join('; ');
+    const app = new ManagedProcess('service "compose"', stalled(script, { log }), dir, { waitForExit: true });
+    const failure = await failureOf(app, lines[lines.length - 1]!);
+    const quoted = failure.message.split('\n').slice(2);
+    expect(quoted[0]).toBe(`  ${fatal}`);
+  });
+
+  it('leaves an earlier run out when the tail window reaches back into it', async () => {
+    fs.mkdirSync(path.join(dir, 'out'));
+    const earlier = Array.from({ length: 200 }, (_, i) => `earlier run: line ${i + 1}`);
+    fs.writeFileSync(path.join(dir, log), `${earlier.join('\n')}\n`);
+    const lines = Array.from({ length: 40 }, (_, i) => `added ${i + 1}`);
+    const app = new ManagedProcess('service "compose"', stalled(printThen(lines), { log }), dir, { waitForExit: true });
+    const failure = await failureOf(app, 'added 40');
+    expect(failure.message.split('\n').slice(2)).toEqual(lines.map((line) => `  ${line}`));
+  });
+
+  it('quotes the first and last 20 lines of a log that fits the byte window but not the line budget', async () => {
+    const lines = Array.from({ length: 50 }, (_, i) => `line ${i + 1}`);
+    const app = new ManagedProcess('service "compose"', stalled(printThen(lines), { log }), dir, { waitForExit: true });
+    const failure = await failureOf(app, 'line 50');
+    const quoted = failure.message.split('\n').slice(2);
+    expect(quoted).toHaveLength(41);
+    expect(quoted.slice(0, 20)).toEqual(lines.slice(0, 20).map((line) => `  ${line}`));
+    expect(quoted[20]).toBe('  [startup output omitted]');
+    expect(quoted.slice(21)).toEqual(lines.slice(-20).map((line) => `  ${line}`));
+  });
+
+  it('keeps whole lines at both window edges when the cut lands exactly between two lines', async () => {
+    // 256-byte lines put the 4 KiB window edge on a line boundary at both ends.
+    const lines = Array.from({ length: 60 }, (_, i) => `line ${String(i + 1).padStart(2, '0')} ${'z'.repeat(247)}`);
+    const script = [
+      `const pad = 'z'.repeat(247)`,
+      `for (let i = 1; i <= 60; i++) process.stdout.write('line ' + String(i).padStart(2, '0') + ' ' + pad + '\\n')`,
+      'setInterval(() => {}, 1000)',
+    ].join('; ');
+    const app = new ManagedProcess('service "compose"', stalled(script, { log }), dir, { waitForExit: true });
+    const failure = await failureOf(app, lines[lines.length - 1]!);
+    const quoted = failure.message.split('\n').slice(2);
+    expect(quoted).toHaveLength(33);
+    expect(quoted.slice(0, 16)).toEqual(lines.slice(0, 16).map((line) => `  ${line}`));
+    expect(quoted[16]).toBe('  [startup output omitted]');
+    expect(quoted.slice(17)).toEqual(lines.slice(-16).map((line) => `  ${line}`));
+  });
+
+  it('keeps the marker when the head window sits inside one huge first line', async () => {
+    const script = [
+      `process.stdout.write('fatal: ' + 'x'.repeat(5000) + '\\n')`,
+      `for (let i = 1; i <= 400; i++) process.stdout.write('watcher: rebuilt module ' + i + '\\n')`,
+      'setInterval(() => {}, 1000)',
+    ].join('; ');
+    const app = new ManagedProcess('service "compose"', stalled(script, { log }), dir, { waitForExit: true });
+    const failure = await failureOf(app, 'watcher: rebuilt module 400');
+    const quoted = failure.message.split('\n').slice(2);
+    expect(quoted).toHaveLength(21);
+    expect(quoted[0]).toBe('  [startup output omitted]');
+    expect(quoted[20]).toBe('  watcher: rebuilt module 400');
+  });
+
+  it('quotes a log of 25 long lines whole while it stays inside the byte window', async () => {
+    const body = (index: number) => `line ${String(index + 1).padStart(2, '0')} ${'w'.repeat(241)}`;
+    const lines = Array.from({ length: 25 }, (_, i) => body(i));
+    const script = [
+      `const pad = 'w'.repeat(241)`,
+      `for (let i = 1; i <= 25; i++) process.stdout.write('line ' + String(i).padStart(2, '0') + ' ' + pad + '\\n')`,
+      'setInterval(() => {}, 1000)',
+    ].join('; ');
+    const app = new ManagedProcess('service "compose"', stalled(script, { log }), dir, { waitForExit: true });
+    const failure = await failureOf(app, lines[lines.length - 1]!);
+    expect(failure.message.split('\n').slice(2)).toEqual(lines.map((line) => `  ${line}`));
+  });
+
+  it('quotes whole lines around the marker when a short log has lines longer than the byte window', async () => {
+    const lines = Array.from({ length: 10 }, (_, i) => {
+      const prefix = `line ${i + 1} `;
+      return prefix + 'v'.repeat(1_024 - prefix.length);
+    });
+    const script = [
+      `for (let i = 1; i <= 10; i++) { const prefix = 'line ' + i + ' '; process.stdout.write(prefix + 'v'.repeat(1024 - prefix.length) + '\\n') }`,
+      'setInterval(() => {}, 1000)',
+    ].join('; ');
+    const app = new ManagedProcess('service "compose"', stalled(script, { log }), dir, { waitForExit: true });
+    const failure = await failureOf(app, `${lines[lines.length - 1]!.slice(0, 24)}`);
+    const quoted = failure.message.split('\n').slice(2);
+    expect(quoted).toHaveLength(7);
+    expect(quoted.slice(0, 3)).toEqual(lines.slice(0, 3).map((line) => `  ${line}`));
+    expect(quoted[3]).toBe('  [startup output omitted]');
+    expect(quoted.slice(4)).toEqual(lines.slice(-3).map((line) => `  ${line}`));
+  });
+
+  it('keeps the first line the command wrote when the log it appends to did not end with one', async () => {
+    fs.mkdirSync(path.join(dir, 'out'));
+    fs.writeFileSync(path.join(dir, log), 'from an earlier run that never finished its line');
+    const lines = ['fatal: EADDRINUSE', ...Array.from({ length: 400 }, (_, i) => `watcher: rebuilt module ${i + 1}`)];
+    const app = new ManagedProcess('service "compose"', stalled(printThen(lines), { log }), dir, { waitForExit: true });
+    const failure = await failureOf(app, 'watcher: rebuilt module 400');
+    expect(failure.message.split('\n').slice(2)[0]).toBe('  fatal: EADDRINUSE');
   });
 
   it('redacts command.env values from the quoted output with the report-wide secret markers, the log itself untouched', async () => {
@@ -254,6 +502,25 @@ describe('ManagedProcess stall diagnostics', () => {
       `service "compose" did not exit within 1000 ms\noutput in ${log} since service "compose" started:\n  token=<secret:SECRET> port=443`,
     );
     expect(fs.readFileSync(path.join(dir, log), 'utf8')).toContain('token=hunter2-hunter2');
+  });
+
+  it('redacts inheritEnv values from the quoted output too', async () => {
+    vi.stubEnv('E2E_TEST_INHERITED_TOKEN', 'inherited-token-value');
+    try {
+      const app = new ManagedProcess(
+        'service "compose"',
+        stalled(`process.stdout.write('token=' + process.env.E2E_TEST_INHERITED_TOKEN + '\\n'); setInterval(() => {}, 1000);`, {
+          log,
+          inheritEnv: ['E2E_TEST_INHERITED_*'],
+        }),
+        dir,
+        { waitForExit: true },
+      );
+      const failure = await failureOf(app, 'token=');
+      expect(failure.message).toContain('  token=<secret:E2E_TEST_INHERITED_TOKEN>');
+    } finally {
+      vi.unstubAllEnvs();
+    }
   });
 
   it('points at log when the command has none', async () => {
@@ -467,4 +734,74 @@ describe('ManagedProcess reuseExisting', () => {
       await new Promise<void>((resolve) => server.close(() => resolve()));
     }
   }, 20_000);
+});
+
+describe('ManagedProcess env', () => {
+  let dir: string;
+  beforeEach(() => {
+    dir = fs.mkdtempSync(path.join(os.tmpdir(), 'e2e-process-env-'));
+    vi.stubEnv('E2E_TEST_DATABASE_URL', 'postgres://from-host');
+    vi.stubEnv('E2E_TEST_STRIPE_KEY', 'sk_host');
+    vi.stubEnv('E2E_TEST_STRIPE_HOOK', 'wh_host');
+    vi.stubEnv('E2E_TEST_MODEL_KEY', 'model-key');
+    vi.stubEnv('E2E_TEST_DATABASE_URL_RO', 'postgres://replica');
+  });
+  afterEach(() => {
+    vi.unstubAllEnvs();
+    fs.rmSync(dir, { recursive: true, force: true });
+  });
+
+  /** Runs a command that writes its own environment to `env.json` in the project root, and reads it back. */
+  const envOf = async (extra: Partial<SpawnedCommand>, runEnv?: NodeJS.ProcessEnv): Promise<Record<string, string>> => {
+    await new ManagedProcess(
+      'app.command',
+      { executable: process.execPath, args: ['-e', `require('node:fs').writeFileSync('env.json', JSON.stringify(process.env))`], cwd: dir, ...extra },
+      dir,
+      { waitForExit: true },
+      runEnv === undefined ? {} : { env: runEnv },
+    ).start();
+    return JSON.parse(fs.readFileSync(path.join(dir, 'env.json'), 'utf8')) as Record<string, string>;
+  };
+
+  it('passes only the default set without inheritEnv', async () => {
+    const env = await envOf({});
+    expect(Object.keys(env).filter((key) => key.startsWith('E2E_TEST_'))).toEqual([]);
+  });
+
+  it('copies listed variables, leaves the rest out, and lets command.env win', async () => {
+    const env = await envOf({
+      inheritEnv: ['E2E_TEST_DATABASE_URL', 'E2E_TEST_STRIPE_*'],
+      env: { E2E_TEST_STRIPE_HOOK: 'wh_config' },
+    });
+    expect(env).toMatchObject({
+      E2E_TEST_DATABASE_URL: 'postgres://from-host',
+      E2E_TEST_STRIPE_KEY: 'sk_host',
+      E2E_TEST_STRIPE_HOOK: 'wh_config',
+    });
+    expect(env).not.toHaveProperty('E2E_TEST_MODEL_KEY');
+    expect(env).not.toHaveProperty('E2E_TEST_DATABASE_URL_RO');
+  });
+
+  it('copies from the environment the run resolves against, not process.env, when one is passed', async () => {
+    const env = await envOf({ inheritEnv: ['E2E_TEST_DATABASE_URL', 'E2E_TEST_STRIPE_*'] }, { E2E_TEST_DATABASE_URL: 'postgres://per-task' });
+    expect(env).toMatchObject({ E2E_TEST_DATABASE_URL: 'postgres://per-task' });
+    expect(env).not.toHaveProperty('E2E_TEST_STRIPE_KEY');
+  });
+
+  it('matches and replaces names case-insensitively on Windows', async () => {
+    const platform = Object.getOwnPropertyDescriptor(process, 'platform')!;
+    Object.defineProperty(process, 'platform', { value: 'win32' });
+    try {
+      const env = await envOf(
+        { inheritEnv: ['E2E_TEST_DATABASE_URL', 'E2E_TEST_STRIPE_*'], env: { e2e_test_stripe_key: 'sk_config' } },
+        { E2e_Test_Database_Url: 'postgres://host', E2E_Test_Stripe_Key: 'sk_host' },
+      );
+      expect(Object.entries(env).filter(([key]) => key.toUpperCase().startsWith('E2E_TEST_'))).toEqual([
+        ['E2e_Test_Database_Url', 'postgres://host'],
+        ['e2e_test_stripe_key', 'sk_config'],
+      ]);
+    } finally {
+      Object.defineProperty(process, 'platform', platform);
+    }
+  });
 });

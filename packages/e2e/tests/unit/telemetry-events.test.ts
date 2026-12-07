@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
-import { resolveConfig } from '../../src/config/resolve.ts';
-import { defineEngine } from '../../src/engine/index.ts';
+import { resolveConfig } from '../../src/config/resolve-run.ts';
+import { defineEngine } from '@e2e-dev/core/lib/engine/index';
 import type { McpSessionSummary } from '../../src/mcp/usage.ts';
 import type { ReportExplore } from '../../src/report/build.ts';
 import {
@@ -9,15 +9,18 @@ import {
   EVENT_INIT_COMPLETED,
   EVENT_MCP_SESSION,
   EVENT_RUN_COMPLETED,
+  EVENT_UPGRADE_COMPLETED,
   initCompletedEvent,
   mcpSessionEvent,
   runCompletedEvent,
+  upgradeCompletedEvent,
   type RunContext,
 } from '../../src/telemetry/events.ts';
-import type { StepEvent } from '../../src/run/steps.ts';
+import type { StepEvent } from '@e2e-dev/core/lib/run/steps';
 import { REPORT_AT, reportAttempt, reportDocument, reportError, reportResult, reportStep } from '../helpers/report.ts';
 import { SAMPLE_REPORT_SECRETS, sampleReport } from '../helpers/sample-report.ts';
 import { snapshot } from '../helpers/snapshot.ts';
+import { stubEngine } from '../helpers/fake-engine.ts';
 
 /** A structurally valid AI SDK model that is never called. */
 function fakeModel(provider: string, modelId: string): unknown {
@@ -61,11 +64,13 @@ describe('telemetry events', () => {
       initCompletedEvent({
         result: 'scaffolded',
         yes: false,
+        example: 'with-vite',
         existingConfig: false,
         engine: 'playwright',
         gateway: 'openai-compatible',
         skill: true,
         mcp: false,
+        ci: 'github-actions',
         install: true,
       }),
     ).toEqual({
@@ -73,14 +78,52 @@ describe('telemetry events', () => {
       properties: {
         result: 'scaffolded',
         yes: false,
+        example: 'with-vite',
         existing_config: false,
         engine: 'playwright',
         gateway: 'openai-compatible',
         skill: true,
         mcp: false,
+        ci: 'github-actions',
         install: true,
       },
     });
+  });
+
+  it('the upgrade event carries the result, e2e versions, and sibling names inside the scope', () => {
+    const outcome = {
+      result: 'upgraded',
+      target: { kind: 'tag', tag: 'nightly' },
+      fromVersion: '0.21.2',
+      toVersion: '0.21.3-nightly-20261019081103',
+      manager: 'pnpm',
+      siblings: ['@e2e-dev/web', '@e2e-dev/kernel'],
+      moved: 3,
+      linked: 1,
+    } as const;
+    expect(upgradeCompletedEvent(outcome)).toEqual({
+      name: EVENT_UPGRADE_COMPLETED,
+      properties: {
+        result: 'upgraded',
+        target: 'nightly',
+        from_version: '0.21.2',
+        to_version: '0.21.3-nightly-20261019081103',
+        prerelease: true,
+        manager: 'pnpm',
+        siblings: ['kernel', 'web'],
+        packages_moved: 3,
+        packages_linked: 1,
+      },
+    });
+    // A tag e2e does not publish, a version that is not one, and a name outside the scope fold.
+    expect(
+      upgradeCompletedEvent({ ...outcome, result: 'unknown-target', target: { kind: 'tag', tag: 'my-team/secret' }, fromVersion: 'workspace:*', toVersion: null, siblings: ['@acme/web'] }).properties,
+    ).toMatchObject({ target: 'other', from_version: null, to_version: null, prerelease: null, siblings: ['other'] });
+    expect(upgradeCompletedEvent({ ...outcome, target: { kind: 'version' }, toVersion: '0.21.2' }).properties).toMatchObject({ target: 'version', prerelease: false });
+    // A dist-tag spelled like the version sentinel is still a tag, and not one e2e publishes.
+    expect(upgradeCompletedEvent({ ...outcome, target: { kind: 'tag', tag: 'version' } }).properties).toMatchObject({ target: 'other' });
+    // Build metadata after `+` is not a prerelease, hyphens and all.
+    expect(upgradeCompletedEvent({ ...outcome, toVersion: '0.22.0+ci-build' }).properties).toMatchObject({ prerelease: false });
   });
 
   it("the run event is the report's numbers, with project vocabulary folded", () => {
@@ -91,7 +134,7 @@ describe('telemetry events', () => {
       command: 'run',
       status: 'failed',
       exit_code: 1,
-      duration_ms: 5000,
+      duration_ms: 4500,
       flags: ['--headed', '--workers'],
       tests_discovered: 3,
       tests_selected: 2,
@@ -101,6 +144,13 @@ describe('telemetry events', () => {
       tests_interrupted: 0,
       tests_flaky: 0,
       tests_skipped: 0,
+      tests_failed_as_expected: 0,
+      filters_run: 0,
+      filters_timed_out: 0,
+      filters_failed: 0,
+      filters_skipped: false,
+      filters_changed_files: 0,
+      tests_left_out_by_filters: 0,
       attempts_total: 2,
       tests_retried: 0,
       targets: 2,
@@ -113,16 +163,34 @@ describe('telemetry events', () => {
       steps_screen: 1,
       steps_app: 0,
       steps_session: 0,
+      steps_step: 0,
       steps_resource: 0,
+      steps_agent_act: 2,
+      steps_agent_assert: 0,
+      steps_agent_extract: 0,
+      steps_agent_waitfor: 0,
+      tests_with_agent_steps: 1,
+      tests_with_act: 1,
       agent_steps_replayed: 1,
       agent_steps_partial: 0,
       agent_steps_missed: 1,
+      agent_steps_uncached: 0,
+      agent_miss_reasons: { 'no-entry': 1 },
+      agent_handoff_reasons: {},
+      tests_code_only: 1,
+      tests_replayed: 0,
+      tests_assisted: 1,
+      tests_live: 0,
       agent_steps_vision: 1,
       agent_actions: {},
       model_gateway: 'anthropic',
       model_provider: 'anthropic',
       model_id: 'claude-sonnet-4-5',
       model_calls: 4,
+      model_calls_act: 4,
+      model_calls_assert: 0,
+      model_calls_extract: 0,
+      model_calls_waitfor: 0,
       model_tokens: 2850,
       model_cached_tokens: null,
       estimated_cost_usd: 0.01,
@@ -178,6 +246,117 @@ describe('telemetry events', () => {
     for (const text of ['xcrun', '7F3A', '/home', 'Chromium', '11434', 'reading', '30000']) expect(payload).not.toContain(text);
   });
 
+  it('counts the tests that ran an agent step, and those that acted, across attempts and serial members', () => {
+    const act = reportStep({ kind: 'agent', api: 'agent.act' });
+    const judge = reportStep({ kind: 'agent', api: 'agent.assert' });
+    const member = (attempt: number, index: number, steps: readonly ReturnType<typeof reportStep>[]) => ({
+      id: `member-${attempt}-${index}`,
+      index,
+      testId: `tests/flow.e2e.ts::flow::${index}`,
+      status: 'passed' as const,
+      startedAt: REPORT_AT,
+      durationMs: 10,
+      steps,
+      secondaryErrors: [],
+    });
+    const report = reportDocument({
+      results: [
+        reportResult({ attempts: [reportAttempt({ steps: [reportStep()] })] }),
+        reportResult({ id: 'result-2', attempts: [reportAttempt({ steps: [act] }), reportAttempt({ index: 1, steps: [judge] })] }),
+      ],
+      serialGroups: [
+        {
+          ...sampleReport().run.serialGroups[0]!,
+          attempts: [
+            { ...sampleReport().run.serialGroups[0]!.attempts[0]!, members: [member(0, 0, [act]), member(0, 1, [reportStep()])] },
+            { ...sampleReport().run.serialGroups[0]!.attempts[0]!, index: 1, members: [member(1, 0, [act]), member(1, 1, [judge])] },
+          ],
+        },
+      ],
+    });
+    expect(runCompletedEvent(report, RUN).properties).toMatchObject({
+      steps_agent: 5,
+      steps_agent_act: 3,
+      steps_agent_assert: 2,
+      steps_agent_extract: 0,
+      steps_agent_waitfor: 0,
+      tests_with_agent_steps: 3,
+      tests_with_act: 2,
+    });
+  });
+
+  it('puts each test in one cache tier across its attempts, so the tiers add up to the tests executed', () => {
+    const replayed = reportStep({ kind: 'agent', api: 'agent.act', cache: { mode: 'self-finalized', replayedActions: 2, totalActions: 2 } });
+    const handedOff = reportStep({
+      kind: 'agent',
+      api: 'agent.act',
+      cache: { mode: 'agent-concluded', reason: 'target-not-found', replayedActions: 1, totalActions: 3 },
+    });
+    const missed = reportStep({ kind: 'agent', api: 'agent.act', cache: { mode: 'missed', reason: 'retry', replayedActions: 0, totalActions: 0 } });
+    const uncached = reportStep({ kind: 'agent', api: 'agent.act' });
+    const judge = reportStep({ kind: 'agent', api: 'agent.assert' });
+    const test = (id: string, ...attempts: ReturnType<typeof reportStep>[][]) =>
+      reportResult({ id, attempts: attempts.map((steps, index) => reportAttempt({ index, steps })) });
+    const serial = sampleReport().run.serialGroups[0]!;
+    const member = (index: number, status: 'passed' | 'skipped', steps: readonly ReturnType<typeof reportStep>[], skipped = false) => ({
+      id: `member-${index}`,
+      index,
+      testId: `tests/flow.e2e.ts::flow::${index}`,
+      status,
+      startedAt: REPORT_AT,
+      durationMs: 10,
+      steps,
+      ...(skipped ? { skip: { cause: 'explicit' as const, reason: 'not here' } } : {}),
+      secondaryErrors: [],
+    });
+    const report = reportDocument({
+      results: [
+        test('code', [reportStep()]),
+        test('replayed', [replayed, replayed]),
+        test('judged', [replayed, judge]),
+        test('handed-off', [handedOff]),
+        test('retried', [replayed], [missed]),
+        test('live', [uncached, judge]),
+        reportResult({ id: 'unselected', selected: false, status: 'skipped', attempts: [] }),
+        reportResult({ id: 'serial-member', serialGroupId: serial.id, attempts: [] }),
+        reportResult({ id: 'serial-self-skipped', serialGroupId: serial.id, status: 'skipped', attempts: [] }),
+      ],
+      // Member 1 never started; member 2 ran and skipped itself.
+      serialGroups: [{ ...serial, attempts: [{ ...serial.attempts[0]!, members: [member(0, 'passed', [replayed]), member(1, 'skipped', []), member(2, 'skipped', [reportStep()], true)] }] }],
+      summary: { discovered: 9, selected: 8, executed: 8, passed: 7, failed: 0, interrupted: 0, flaky: 0, skipped: 1 },
+    });
+    const { properties } = runCompletedEvent(report, RUN);
+    const tiers = ['tests_code_only', 'tests_replayed', 'tests_assisted', 'tests_live'].map((key) => properties[key] as number);
+    expect(tiers.reduce((total, count) => total + count, 0)).toBe(properties['tests_executed']);
+    expect(properties).toMatchObject({
+      tests_code_only: 2,
+      tests_replayed: 2,
+      tests_assisted: 3,
+      tests_live: 1,
+      agent_steps_uncached: 1,
+      agent_miss_reasons: { retry: 1 },
+      agent_handoff_reasons: { 'target-not-found': 1 },
+    });
+  });
+
+  it('counts the model calls by agent api', () => {
+    const model = sampleReport().run.results[0]!.attempts[0]!.steps[0]!.model!;
+    const report = reportWithAttempts({
+      steps: [
+        reportStep({ kind: 'agent', api: 'agent.act', model: { ...model, calls: 3 } }),
+        reportStep({ kind: 'agent', api: 'agent.assert', model: { ...model, calls: 2 } }),
+        reportStep({ kind: 'agent', api: 'agent.assert', model: { ...model, calls: 1 } }),
+      ],
+    });
+    expect(runCompletedEvent(report, RUN).properties).toMatchObject({
+      model_calls: 6,
+      model_calls_act: 3,
+      model_calls_assert: 3,
+      model_calls_extract: 0,
+      model_calls_waitfor: 0,
+    });
+  });
+
   it("counts the agent's actions by the runner's names, a project's tools together, and nothing on other steps", () => {
     const report = reportWithAttempts({
       steps: [
@@ -188,6 +367,41 @@ describe('telemetry events', () => {
     });
     expect(runCompletedEvent(report, RUN).properties['agent_actions']).toEqual({ other: 1, scroll: 1, tap: 2, tool: 2, typeText: 1 });
     expect(JSON.stringify(runCompletedEvent(report, RUN))).not.toContain('acme');
+  });
+
+  it('counts the filters a run applied, the change they judged, and the tests their records left out, never names, reasons, paths, or commits', () => {
+    const report = reportDocument({
+      results: [
+        reportResult(),
+        reportResult({ id: 'r2', testId: 'tests/a.e2e.ts::pays', selected: false, status: 'skipped', attempts: [], skip: { cause: 'filtered', reason: 'acme diff misses it', filter: 'acme-areas' } }),
+      ],
+    });
+    report.run.filters = [
+      { name: 'acme-areas', candidates: 3, excluded: 2, note: 'acme note' },
+      { name: 'acme-zones', candidates: 1, excluded: 1 },
+      { name: 'acme-jev', candidates: 1, excluded: 0, note: 'did not finish within 5m, so it leaves nothing out', outcome: 'timed-out' },
+      { name: 'acme-owners', candidates: 1, excluded: 0, note: 'failed, so it leaves nothing out: acme CODEOWNERS not found', outcome: 'failed' },
+      { name: 'acme-pages', candidates: 1, excluded: 0, note: 'returned an invalid result, so it leaves nothing out: unknown key "acme"', outcome: 'failed' },
+    ];
+    report.run.changes = { base: 'acacacacacacacacacacacacacacacacacacacac', files: 12 };
+    const event = runCompletedEvent(report, RUN);
+    expect(event.properties).toMatchObject({
+      filters_run: 5,
+      filters_timed_out: 1,
+      filters_failed: 2,
+      filters_skipped: false,
+      filters_changed_files: 12,
+      tests_left_out_by_filters: 3,
+    });
+    expect(JSON.stringify(event)).not.toMatch(/acme|acac|a\.e2e\.ts/u);
+
+    report.run.changes = { base: 'acacacacacacacacacacacacacacacacacacacac', files: 0, skipped: 'acme no files changed' };
+    const skipped = runCompletedEvent(report, RUN);
+    expect(skipped.properties).toMatchObject({ filters_skipped: true, filters_changed_files: 0 });
+    expect(JSON.stringify(skipped)).not.toMatch(/acme|acac/u);
+
+    report.run.changes = { skipped: '--last-failed' };
+    expect(runCompletedEvent(report, RUN).properties).toMatchObject({ filters_skipped: true, filters_changed_files: 0 });
   });
 
   it('counts the units that needed more than one attempt', () => {
@@ -201,9 +415,9 @@ describe('telemetry events', () => {
     expect(runCompletedEvent(unpriced, RUN).properties['cost_source']).toBe('none');
   });
 
-  it('reports a missing duration as null rather than a negative or NaN number', () => {
+  it('reports a missing duration as null even when both timestamps are present', () => {
     const report = sampleReport();
-    (report.run as { finishedAt: string }).finishedAt = 'not a date';
+    delete report.run.durationMs;
     expect(runCompletedEvent(report, RUN).properties['duration_ms']).toBeNull();
   });
 
@@ -241,18 +455,19 @@ describe('telemetry events', () => {
   });
 
   it('reports which config features a run used by count and option id, never a name the project chose', () => {
-    const engine = defineEngine({ name: 'acme-engine', version: '1.0.0', spiVersion: 1, observe: async () => snapshot([]) });
+    const engine = defineEngine({ name: 'acme-engine', version: '1.0.0', spiVersion: 1, platform: 'web', observe: async () => snapshot([]) });
     const config = resolveConfig(
       {
         targets: [
-          { name: 'acme-web', platform: 'web', engine, app: { url: 'https://acme.example/', command: { executable: 'node', args: ['acme-server.mjs'] } } },
-          { name: 'acme-staging', platform: 'web', engine, app: { url: 'https://staging.acme.example/', environment: 'staging' }, video: 'retain-on-failure' },
+          { name: 'acme-web', engine, app: { url: 'https://acme.example/', command: { executable: 'node', args: ['acme-server.mjs'] } } },
+          { name: 'acme-staging', engine, app: { url: 'https://staging.acme.example/', environment: 'staging' }, video: 'retain-on-failure' },
         ],
         workers: 3,
         retries: 1,
         credentials: { acmeAdmin: { username: 'admin@acme.example', password: 'acme-pw' } },
         secrets: { acmeToken: 'acme-token-value' },
         reporters: ['list', 'junit'],
+        filters: [{ name: 'acme-areas', filter: () => ({ exclude: {} }) }, { name: 'acme-jev', filter: () => ({ exclude: {} }) }],
       },
       { projectRoot: '/tmp/acme', env: {} },
     );
@@ -271,6 +486,7 @@ describe('telemetry events', () => {
       config_cache_strict: false,
       config_reporters: ['junit', 'list'],
       config_custom_reporters: 0,
+      config_filters: 2,
       config_artifact_store: false,
       config_trace_modes: ['retain-on-failure'],
       config_video_modes: ['off', 'retain-on-failure'],
@@ -283,7 +499,7 @@ describe('telemetry events', () => {
 
   it('counts a judge as separate only when it is another model, not another instance of the same one', () => {
     const separate = (agent: Record<string, unknown>) =>
-      runCompletedEvent(sampleReport(), { ...RUN, config: resolveConfig({ targets: [{ platform: 'web' }], agents: { default: agent } } as never, { projectRoot: '/tmp/acme', env: {} }) })
+      runCompletedEvent(sampleReport(), { ...RUN, config: resolveConfig({ targets: [{ engine: stubEngine('web') }], agents: { default: agent } } as never, { projectRoot: '/tmp/acme', env: {} }) })
         .properties['config_separate_judge'];
     expect(separate({ model: fakeModel('openai', 'gpt-5'), judge: fakeModel('openai', 'gpt-5') })).toBe(false);
     expect(separate({ model: fakeModel('openai', 'gpt-5-mini'), judge: fakeModel('openai', 'gpt-5') })).toBe(true);
@@ -335,6 +551,7 @@ describe('the MCP session event', () => {
     platform: 'web',
     engine: { name: 'web', version: '0.11.1' },
     headed: true,
+    attached: true,
     durationMs: 1234.4,
     concurrent: 1,
     toolCalls: new Map([['tap', 3], ['observe', 2], ['acme_reset', 1]]),
@@ -356,6 +573,7 @@ describe('the MCP session event', () => {
         platform: 'web',
         engine: 'web@0.11.1',
         headed: true,
+        attached: true,
         duration_ms: 1234,
         sessions_open: 1,
         calls_total: 8,
@@ -384,5 +602,16 @@ describe('the MCP session event', () => {
     });
     expect(JSON.stringify(event)).not.toContain('acme');
     expect(mcpSessionEvent(summary(), undefined).properties).toMatchObject({ client: null, client_version: null });
+  });
+
+  it("counts the session's own tools under their names", () => {
+    const calls = new Map([['locate', 2], ['run_code', 3], ['test_lines', 1], ['start_recording', 1], ['stop_recording', 1]]);
+    expect(mcpSessionEvent(summary({ toolCalls: calls, projectToolCalls: 0 }), undefined).properties['calls']).toEqual({
+      locate: 2,
+      run_code: 3,
+      test_lines: 1,
+      start_recording: 1,
+      stop_recording: 1,
+    });
   });
 });

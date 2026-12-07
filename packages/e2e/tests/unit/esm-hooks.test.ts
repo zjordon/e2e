@@ -1,10 +1,10 @@
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import type { LoadHookContext, ResolveHookContext } from 'node:module';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
-import { load, resolve } from '../../src/config/esm-hooks.ts';
+import { importFreshModule, load, resolve } from '../../src/config/esm-hooks.ts';
 
 type Resolution = { url: string; format?: string | null | undefined };
 
@@ -30,7 +30,7 @@ const url = (relative: string): string => pathToFileURL(path.join(project, relat
  * Resolves `specifier` from `parentURL` through the hook. The stand-in for
  * Node.js's own resolution records what it was asked, resolves relative
  * specifiers and paths, and fails like Node.js for a file that is not on
- * disk; `exports` maps a bare or `#` specifier to the URL a package's map
+ * disk or is a directory; `exports` maps a bare or `#` specifier to the URL a package's map
  * names, existing or not.
  */
 function resolveFrom(
@@ -45,10 +45,10 @@ function resolveFrom(
     const target =
       exports[next] ?? (/^(?:node|data):/.test(next) ? next : path.isAbsolute(next) ? pathToFileURL(next).href : new URL(next, nextContext?.parentURL ?? 'file:///').href);
     if (target.startsWith('file:') && !target.startsWith('file:///app/')) {
-      try {
-        readFileSync(fileURLToPath(target));
-      } catch {
-        throw Object.assign(new Error(`Cannot find module '${target}'`), { code: 'ERR_MODULE_NOT_FOUND', url: target });
+      const stat = statSync(fileURLToPath(target), { throwIfNoEntry: false });
+      if (stat === undefined) throw Object.assign(new Error(`Cannot find module '${target}'`), { code: 'ERR_MODULE_NOT_FOUND', url: target });
+      if (stat.isDirectory()) {
+        throw Object.assign(new Error(`Directory import '${target}' is not supported`), { code: 'ERR_UNSUPPORTED_DIR_IMPORT', url: target });
       }
     }
     return { url: target, format };
@@ -87,6 +87,22 @@ afterAll(() => {
   rmSync(dir, { recursive: true, force: true });
 });
 
+/**
+ * Starts the fresh graph `graph` the way the runner does, and returns the
+ * URL each project file has in it: `importFreshModule` evaluates an entry
+ * under the graph, and `resolveFrom` then stands in for Node.js, as it does
+ * in the rest of this file, resolving each file from that entry.
+ */
+async function freshGraph(graph: string): Promise<(relative: string) => string> {
+  const file = path.join(project, 'graph-entry.mjs');
+  writeFileSync(file, '');
+  await importFreshModule(file, graph, graph);
+  const entry = new URL(pathToFileURL(file));
+  entry.searchParams.set('e2e', graph);
+  entry.searchParams.set('e2e-graph', graph);
+  return (relative) => resolveFrom(entry.href, url(relative)).resolution.url;
+}
+
 describe('resolve', () => {
   it.each([
     ['./x.js to x.ts', '../lib/helper.js', 'lib/helper.ts'],
@@ -110,14 +126,14 @@ describe('resolve', () => {
   });
 
   it.each([
-    ['an extensionless import', '../lib/util'],
-    ['an extensionless TypeScript import', '../lib/helper'],
-    ['an extensionless JSON import', '../lib/data'],
-    ['a directory import', '../lib/dir'],
-    ['./x.js naming x.ts', '../lib/helper.js'],
-    ['a tsconfig alias', '@lib/helper'],
-  ])('gives JavaScript Node.js resolution: %s fails as Node.js reports it', (_case, specifier) => {
-    expect(() => resolveFrom(url('tests/plain.js'), specifier)).toThrow('Cannot find module');
+    ['an extensionless import', '../lib/util', 'Cannot find module'],
+    ['an extensionless TypeScript import', '../lib/helper', 'Cannot find module'],
+    ['an extensionless JSON import', '../lib/data', 'Cannot find module'],
+    ['a directory import', '../lib/dir', 'Directory import'],
+    ['./x.js naming x.ts', '../lib/helper.js', 'Cannot find module'],
+    ['a tsconfig alias', '@lib/helper', 'Cannot find module'],
+  ])('gives JavaScript Node.js resolution: %s fails as Node.js reports it', (_case, specifier, message) => {
+    expect(() => resolveFrom(url('tests/plain.js'), specifier)).toThrow(message);
   });
 
   it('keeps ./x.js as written when x.jsx sits beside x.js, as TypeScript does', () => {
@@ -153,6 +169,11 @@ describe('resolve', () => {
     expect(resolveFrom(url('tests/example.e2e.ts'), '@ws/lib/sub', { exports: { '@ws/lib/sub': url('internal/sub') } }).asked).toEqual([
       '@ws/lib/sub',
       url('internal/sub.ts'),
+    ]);
+    // A package without `exports` resolves a subpath to the directory itself.
+    expect(resolveFrom(url('tests/example.e2e.ts'), '@ws/legacy/dir', { exports: { '@ws/legacy/dir': url('lib/dir') } }).asked).toEqual([
+      '@ws/legacy/dir',
+      url('lib/dir/index.ts'),
     ]);
     const withQuery = { '#js/sub': `${url('internal/sub.js')}?v=1#h` };
     expect(resolveFrom(url('tests/example.e2e.ts'), '#js/sub', { exports: withQuery }).asked).toEqual(['#js/sub', `${url('internal/sub.ts')}?v=1#h`]);
@@ -219,7 +240,11 @@ describe('resolve', () => {
 });
 
 describe('fresh module graphs', () => {
-  const fromGraph = (relative: string): string => `${url(relative)}?e2e=module-3&e2e-graph=module-3`;
+  let fromGraph: (relative: string) => string;
+
+  beforeAll(async () => {
+    fromGraph = await freshGraph('module-3');
+  });
 
   it.each([
     ['a relative import', './e2e.config.ts', 'e2e.config.ts'],
@@ -235,12 +260,19 @@ describe('fresh module graphs', () => {
   });
 
   it.each([
-    ['a package by name', fromGraph('e2e.config.ts'), '@e2e-dev/web', { '@e2e-dev/web': 'file:///app/packages/web/dist/index.js' }],
-    ['a file under node_modules', `${url('node_modules/dep/index.ts')}?e2e-graph=module-3`, './helper.ts', {}],
-    ['an importer outside any graph', `${url('e2e.config.ts')}?e2e=module-1`, './lib/helper.ts', {}],
-    ['a builtin', fromGraph('e2e.config.ts'), 'node:path', {}],
+    ['a package by name', (): string => fromGraph('e2e.config.ts'), '@e2e-dev/web', { '@e2e-dev/web': 'file:///app/packages/web/dist/index.js' }],
+    ['a file under node_modules, and what it imports', (): string => fromGraph('node_modules/dep/index.ts'), './helper.ts', {}],
+    ['an importer outside any graph', (): string => `${url('e2e.config.ts')}?e2e=module-1`, './lib/helper.ts', {}],
+    ['a builtin', (): string => fromGraph('e2e.config.ts'), 'node:path', {}],
   ])('leaves %s alone', (_case, parentURL, specifier, exports) => {
-    expect(resolveFrom(parentURL, specifier, { exports }).resolution.url).not.toContain('e2e-graph');
+    expect(parentURL()).toMatch(/^file:/);
+    expect(resolveFrom(parentURL(), specifier, { exports }).resolution.url).not.toContain('e2e-graph');
+  });
+
+  it('leaves an importer with a user-written graph query outside any fresh graph', () => {
+    for (const query of ['?e2e-graph=user', '??e2e-graph=module-3']) {
+      expect(resolveFrom(`${url('e2e.config.ts')}${query}`, './lib/helper.ts').resolution.url).toBe(url('lib/helper.ts'));
+    }
   });
 
   it('leaves a require() out of fresh graphs, which CommonJS cannot load twice', () => {
@@ -275,9 +307,10 @@ describe('fresh module graphs', () => {
     expect(warnings.find((message) => message.includes('broken'))).toContain('@tsconfig/not-installed/tsconfig.json');
   });
 
-  it('reads tsconfig.json afresh for a new graph and once for every other load', () => {
+  it('reads tsconfig.json afresh for a new graph and once for every other load', async () => {
     write({ 'graph/tsconfig.json': JSON.stringify({ compilerOptions: { paths: { '@x': ['./a.ts'] } } }), 'graph/a.ts': '', 'graph/b.ts': '', 'graph/main.ts': '' });
-    const parent = (graph: string | undefined): string => `${url('graph/main.ts')}${graph === undefined ? '' : `?e2e-graph=${graph}`}`;
+    const graphs = { 'g-1': await freshGraph('g-1'), 'g-2': await freshGraph('g-2') };
+    const parent = (graph: keyof typeof graphs | undefined): string => (graph === undefined ? url('graph/main.ts') : graphs[graph]('graph/main.ts'));
     expect(resolveFrom(parent(undefined), '@x').asked).toEqual([url('graph/a.ts')]);
     expect(resolveFrom(parent('g-1'), '@x').asked).toEqual([url('graph/a.ts')]);
     write({ 'graph/tsconfig.json': JSON.stringify({ compilerOptions: { paths: { '@x': ['./b.ts'] } } }) });

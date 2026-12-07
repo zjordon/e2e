@@ -6,7 +6,7 @@
  */
 
 import { describe, expect, it } from 'vitest';
-import type { SemanticNode } from '../../src/engine/surface.ts';
+import type { SemanticNode } from '@e2e-dev/core/lib/engine/surface';
 import { expect as expectFixture } from '../../src/expect/index.ts';
 import { createScreenFixture, SCREEN_FIXTURE_TIMEOUT_MS } from '../helpers/screen-fixture.ts';
 import { useFakeTime } from '../helpers/fake-time.ts';
@@ -94,11 +94,35 @@ describe('isHidden and isDisabled', () => {
   });
 });
 
+describe('inputValue', () => {
+  it('reads the value, and a value role with none reported as empty', async () => {
+    const field: SemanticNode = { ref: { id: 'name', revision: '' }, role: 'textbox', value: 'Ada' };
+    const empty: SemanticNode = { ref: { id: 'empty', revision: '' }, role: 'searchbox' };
+    expect(await createScreenFixture([field]).getByRole('textbox').inputValue()).toBe('Ada');
+    expect(await createScreenFixture([empty]).getByRole('searchbox').inputValue()).toBe('');
+  });
+
+  it('fails on a node with no value, as Playwright does', async () => {
+    await expect(createScreenFixture([SHOWN]).getByRole('listitem').inputValue()).rejects.toMatchObject({
+      code: 'ACTION_FAILED',
+      message: expect.stringContaining('Node is not an <input>, <textarea> or <select> element'),
+    });
+  });
+});
+
 describe('isChecked and isEnabled', () => {
-  it('isChecked reads the checked state: true, false, and no state at all as false', async () => {
+  it('isChecked reads the checked state, and a checkable role with no state as unchecked', async () => {
     expect(await createScreenFixture([item('on', 'On', { checked: true })]).getByRole('listitem').isChecked()).toBe(true);
     expect(await createScreenFixture([item('off', 'Off', { checked: false })]).getByRole('listitem').isChecked()).toBe(false);
-    expect(await createScreenFixture([SHOWN]).getByRole('listitem').isChecked()).toBe(false);
+    const toggle: SemanticNode = { ref: { id: 'toggle', revision: '' }, role: 'switch', name: 'Wi-Fi' };
+    expect(await createScreenFixture([toggle]).getByRole('switch').isChecked()).toBe(false);
+  });
+
+  it('isChecked fails on a node with no checked state, as Playwright does', async () => {
+    await expect(createScreenFixture([SHOWN]).getByRole('listitem').isChecked()).rejects.toMatchObject({
+      code: 'ACTION_FAILED',
+      message: expect.stringContaining('Not a checkbox or radio button'),
+    });
   });
 
   it('isChecked reads a secure field, since a state is not a value', async () => {
@@ -113,15 +137,22 @@ describe('isChecked and isEnabled', () => {
     expect(await createScreenFixture([item('x', 'x', { disabled: true })]).getByRole('listitem').isEnabled()).toBe(false);
   });
 
-  it('both fail at once on zero matches, where isVisible answers false, and on several, like isVisible', async () => {
+  it('both wait out the action timeout on zero matches, where isVisible answers false at once', async () => {
     const none = createScreenFixture([]).getByRole('listitem');
-    const several = createScreenFixture(ITEMS).getByRole('listitem');
     const started = Date.now();
+    expect(await none.isVisible()).toBe(false);
+    expect(Date.now() - started).toBeLessThan(SCREEN_FIXTURE_TIMEOUT_MS);
     await expect(none.isChecked()).rejects.toMatchObject({ code: 'LOCATOR_NOT_FOUND' });
     await expect(none.isEnabled()).rejects.toMatchObject({ code: 'LOCATOR_NOT_FOUND' });
+    expect(Date.now() - started).toBeGreaterThanOrEqual(SCREEN_FIXTURE_TIMEOUT_MS * 2);
+  });
+
+  it('both fail at once on several matches, like isVisible', async () => {
+    const several = createScreenFixture(ITEMS).getByRole('listitem');
+    const started = Date.now();
     await expect(several.isChecked()).rejects.toMatchObject({ code: 'LOCATOR_AMBIGUOUS' });
     await expect(several.isEnabled()).rejects.toMatchObject({ code: 'LOCATOR_AMBIGUOUS' });
-    expect(await none.isVisible()).toBe(false);
+    await expect(several.isVisible()).rejects.toMatchObject({ code: 'LOCATOR_AMBIGUOUS' });
     expect(Date.now() - started).toBeLessThan(SCREEN_FIXTURE_TIMEOUT_MS);
   });
 });

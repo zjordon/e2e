@@ -1,0 +1,166 @@
+---
+title: request
+description: "テストから HTTP リクエストを送信し、各呼び出しをレポートのステップとして記録する request フィクスチャの API リファレンスです。URL、タイムアウト、Cookie についても説明します。"
+---
+
+`request` フィクスチャはテストから HTTP リクエストを送信します。パスはターゲットのアプリ URL を基準に解決します。各呼び出しはレポートのステップとなり、レスポンスボディ全体を読み終えた時点で終了します。
+
+```ts title="tests/orders.e2e.ts"
+import { expect, test } from 'e2e';
+
+test('creates an order', async ({ request }) => {
+  const created = await request.post('/api/orders', { json: { sku: 'A1' } });
+  expect(created.status).toBe(201);
+  expect(await created.json()).toMatchObject({ sku: 'A1' });
+});
+```
+
+## リファレンス
+
+| メソッド | 戻り値 |
+| --- | --- |
+| [`fetch`](#fetch) | `Promise<WebResponse>` |
+| [`get`](#shorthands) | `Promise<WebResponse>` |
+| [`post`](#shorthands) | `Promise<WebResponse>` |
+| [`put`](#shorthands) | `Promise<WebResponse>` |
+| [`patch`](#shorthands) | `Promise<WebResponse>` |
+| [`delete`](#shorthands) | `Promise<WebResponse>` |
+| [`head`](#shorthands) | `Promise<WebResponse>` |
+
+すべてのメソッドは URL と[オプション](#options)を受け取り、[`WebResponse`](#webresponse) を返します。
+
+### `fetch`
+
+`options.method` で指定したメソッドでリクエストを送ります。デフォルトは `GET` です。
+
+```ts
+const removed = await request.fetch('/api/orders/7', { method: 'DELETE' });
+```
+
+`CONNECT`、`TRACE`、`TRACK` を除き、任意の HTTP メソッド名を指定できます。e2e は大文字にして送信します。
+
+### 短縮メソッド
+
+`get`、`post`、`put`、`patch`、`delete`、`head` は、それぞれのメソッドでリクエストを送信します。
+
+```ts
+const found = await request.get('/api/orders?reference=r1');
+```
+
+`GET` と `HEAD` のリクエストにボディは指定できません。
+
+### オプション
+
+| オプション | 型 | デフォルト |
+| --- | --- | --- |
+| `headers` | `Record<string, string>` | - |
+| `json` | `unknown` | - |
+| `body` | `string` | - |
+| `timeout` | `number` | `actionTimeout` |
+| `redirect` | `'follow' \| 'manual' \| 'error'` | `'follow'` |
+| `method` | `string` | `'GET'` |
+
+- `json` は JSON として送信します。`headers` で指定しない限り、`content-type: application/json` を使います。JSON で安全に表現できるプレーンオブジェクト、配列、文字列、有限の数値、真偽値、`null` のみを受け取ります。値が `undefined` のキー、`Date`、`secrets.get()` のハンドルは拒否します。
+- `body` はそのまま送信します。`headers` で指定しない限り、`content-type: text/plain;charset=UTF-8` を使います。`json` と `body` はどちらか一方だけを渡します。フォーム、マルチパート、バイナリのボディは未対応です。
+- `timeout` はミリ秒単位で、上限は 2147483647 です。`0` では独自のタイムアウトを設定せず、実行中のテストまたはフックの予算だけが呼び出しを制限します。
+- `redirect` はリダイレクトの処理方法です。`'follow'` は追従し、`'manual'` は `location` と `set-cookie` ヘッダーを含む 3xx レスポンスをそのまま返します。`'error'` はサーバーがリダイレクトすると `ACTION_FAILED` で呼び出しを失敗させます。
+- `method` は `fetch` のみのオプションです。
+
+### `WebResponse`
+
+`request` が返す HTTP レスポンスです。Web エンジンの `route.fetch()` も同じ型を返します。[`browser.waitForResponse`](/reference/web#waitforresponse) は、`WebResponse` に `request` を追加した `PageResponse` を返します。
+
+| メンバー | 型 |
+| --- | --- |
+| `status` | `number` |
+| `url` | `string` |
+| `headers` | `Record<string, string>` |
+| `body()` | `Promise<Buffer>` |
+| `text()` | `Promise<string>` |
+| `json<T>()` | `Promise<T>` |
+
+- `url` は、`redirect` が `'follow'` ならリダイレクト後の URL、`'manual'` ならリクエストした URL です。
+- `headers` の名前は小文字です。複数の `set-cookie` の値は `\n` で結合します。`browser.waitForResponse` では Cookie ヘッダーを除外します。
+- ボディを読み取れない場合、`request` の呼び出し自体が `ACTION_FAILED` で reject されます。`route.fetch()` または `browser.waitForResponse()` がボディを読み取れないレスポンスを返した場合、その `body()`、`text()`、`json()` メソッドが `ACTION_FAILED` で reject されます。`browser.waitForResponse()` はボディの受信完了前に返ることがあるため、これらのメソッドはボディの完了を待つ場合があります。
+- `text()` はボディを UTF-8 でデコードします。`json()` はボディが有効な JSON でない場合に `SyntaxError` で reject されます。解析された値の型は、型を指定しない限り `unknown` です。指定した型の検証は行わないため、[`toMatchSchema`](/reference/expect#matching-a-schema) で確認してください。
+- 2xx のステータスは [`toBeOK`](/reference/expect#tobeok) で、特定の値は `expect(response.status).toBe(201)` などの値マッチャーで確認します。
+
+## URL
+
+パスは [`app.open`](/reference/app#open) と同様に、ターゲットの `app.url` を基準に解決します。絶対 `http` または `https` URL は、どのターゲットでも指定先にアクセスします。
+
+- 先頭の `/` はオリジンを基準にします。`app.url` が `https://example.com/shop` の場合、`/api/orders` は `https://example.com/api/orders` になります。ベースパスを保持するには ``request.get(`${app.baseUrl}/api/orders`)`` と書きます。
+- 呼び出しはランナーのプロセスで、ランナーのネットワークを使って実行されます。ランナーがブラウザだけを操作する仮想マシン内のアプリなど、ランナーから到達できないアプリには `request` もアクセスできません。
+- Web エンジンの `headers` と `basicAuth` オプションはブラウザだけに適用されます。同じ値を呼び出しの `headers` に渡してください。
+
+| エラー | 発生条件 |
+| --- | --- |
+| `APP_URL_REQUIRED` | URL がパスで、ターゲットに `app.url` が宣言されていない場合。 |
+| `POLICY_DENIED` | URL が不正、またはスキームが `http` と `https` 以外の場合。`about:blank` も含みます。`json` に `Secret` がある場合も該当します。 |
+| `INVALID_ARGUMENT` | URL が空でない文字列ではない、または認証情報（`https://user:pass@...`）を含む場合。オプションの型が不正、または Playwright の `data` や `params` など `request` が受け取らないオプションの場合。`headers` がプレーンオブジェクトではない、ヘッダー名や値が不正、`content-length`、`host`、`sec-fetch-mode`、`expect`、`keep-alive`、`transfer-encoding`、`upgrade` を指定した場合。`connection` が `close` と `keep-alive` 以外の場合。`accept-encoding` と `range` を併用した場合。`json` と `body` の両方を設定した、`json` が JSON で安全に表現できない、`GET` や `HEAD` にボディがある場合。`timeout` が負数または 2147483647 を超える、`redirect` が `'follow'`、`'manual'`、`'error'` 以外、メソッドが HTTP メソッド名ではない、または `CONNECT`、`TRACE`、`TRACK` の場合。 |
+
+## ステップとタイムアウト
+
+各呼び出しは種類が `resource` のステップとなり、`POST /api/orders` のようにメソッドとパスでラベル付けされます。ラベルにはクエリ文字列を含めません。別オリジンのパスではオリジンも表示します。
+
+検証で拒否された呼び出しも失敗したステップとして記録され、Promise が reject されます。メソッド自体が同期的に例外を投げることはありません。メソッドや URL が拒否された場合、ステップにラベルは付かず、エラーメッセージに URL やヘッダー値を引用することもありません。
+
+呼び出しは `timeout`（デフォルトは `actionTimeout` の 30000 ミリ秒）と、呼び出し元の予算の両方に制限されます。テスト本体ではテストのタイムアウト、`afterEach` フックではクリーンアップのタイムアウトです。どちらかが尽きると e2e はリクエストを中断します。時間切れのテストは通常のタイムアウトエラーで失敗します。
+
+| エラー | 発生条件 |
+| --- | --- |
+| `ACTION_FAILED` | 呼び出しが `timeout` を超えた、`redirect: 'error'` でサーバーがリダイレクトした、または接続拒否、ホストの名前解決失敗、レスポンスボディの読み取り失敗などのネットワークエラーが発生した場合。 |
+
+e2e は呼び出しをリトライしません。読み取りをリトライするには、[`expect.poll`](/reference/expect#polling-a-value) で包んでください。
+
+## Cookie とスコープ
+
+`request` はブラウザの Cookie を送信せず、呼び出し間で Cookie を保持しません。[サインイン済みリクエスト](/api-testing#signed-in-requests)の例のように、トークンやアプリのセッション Cookie を `headers` に渡してください。
+
+`request` はテストフィクスチャです。テスト本体、`beforeEach`、`afterEach` で使えます。`beforeAll`、`afterAll`、ワーカーフィクスチャでは使えません。
+
+## 型
+
+```ts
+export interface APIRequest {
+  fetch(url: string, options?: APIRequestFetchOptions): Promise<WebResponse>;
+  get(url: string, options?: APIRequestOptions): Promise<WebResponse>;
+  post(url: string, options?: APIRequestOptions): Promise<WebResponse>;
+  put(url: string, options?: APIRequestOptions): Promise<WebResponse>;
+  patch(url: string, options?: APIRequestOptions): Promise<WebResponse>;
+  delete(url: string, options?: APIRequestOptions): Promise<WebResponse>;
+  head(url: string, options?: APIRequestOptions): Promise<WebResponse>;
+}
+
+export interface APIRequestOptions {
+  readonly headers?: Readonly<Record<string, string>>;
+  readonly json?: unknown;
+  readonly body?: string;
+  readonly timeout?: number;
+  readonly redirect?: 'follow' | 'manual' | 'error';
+}
+
+export interface APIRequestFetchOptions extends APIRequestOptions {
+  readonly method?: string;
+}
+
+export interface WebResponse {
+  readonly url: string;
+  readonly status: number;
+  readonly headers: Readonly<Record<string, string>>;
+  body(): Promise<Buffer>;
+  json<T = unknown>(): Promise<T>;
+  text(): Promise<string>;
+}
+```
+
+## 関連項目
+
+<CardGroup cols={2}>
+  <Card title="API" icon="plug" href="/api-testing">
+    UI テストと同じファイルに API テストを書き、同じ実行で動かします。
+  </Card>
+  <Card title="expect" icon="circle-check" href="/reference/expect">
+    レスポンスのフィールドとボディに使う値マッチャーを確認します。
+  </Card>
+</CardGroup>

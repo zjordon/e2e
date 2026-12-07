@@ -6,7 +6,7 @@
  * conditions, and the `complete_step` verdict — without a provider.
  */
 
-import type { ModelInstance } from '../../src/types.ts';
+import type { ModelInstance } from '@e2e-dev/core/lib/types';
 import { createScriptedInstance, scriptedResult, type ScriptedWarning } from './scripted-model.ts';
 
 export interface LoopCall {
@@ -16,7 +16,7 @@ export interface LoopCall {
   readonly toolNames: readonly string[];
   /** Text of the first user message: instruction, params, initial screen. */
   readonly prompt: string;
-  /** Image or file parts attached to user messages, excluding text captions. */
+  /** Images in user messages and tool results, excluding text captions. */
   readonly imageParts: number;
   /**
    * Text of the last user message. Equals `prompt` unless the executor opened
@@ -33,8 +33,14 @@ export interface LoopCall {
   readonly system: string;
   /** How the loop asked for tools: `required`, `auto`, or `tool:<name>` for a named tool. */
   readonly toolChoice: string;
+  /** Request-level `providerOptions` sent to `doGenerate`, if any. */
+  readonly providerOptions?: Record<string, unknown> | undefined;
   /** The provider options of every tool call in the history, oldest first; `undefined` where a call carries none. */
   readonly toolCallOptions: readonly unknown[];
+  /** Reasoning parts in the assistant messages of the request: what a provider replays as thinking. */
+  readonly reasoningParts: number;
+  /** What the assistant messages of the request say, prose and reasoning, oldest first: the model's own words as they are sent back to it. */
+  readonly assistantText: readonly string[];
 }
 
 export interface LoopToolCall {
@@ -46,7 +52,7 @@ export interface LoopToolCall {
 
 /**
  * A turn's scripted answer: tool calls, or prose without any (`{ text }`).
- * Either object form may carry `reasoning`, and the call `warnings` the
+ * The tool-call form may carry prose beside its calls (`text`). Either object form may carry `reasoning`, and the call `warnings` the
  * provider attached to the response.
  */
 export type LoopResponder = (
@@ -54,7 +60,7 @@ export type LoopResponder = (
 ) =>
   | readonly LoopToolCall[]
   | { readonly text: string; readonly reasoning?: string; readonly warnings?: readonly ScriptedWarning[] }
-  | { readonly toolCalls: readonly LoopToolCall[]; readonly reasoning?: string; readonly warnings?: readonly ScriptedWarning[] };
+  | { readonly toolCalls: readonly LoopToolCall[]; readonly text?: string; readonly reasoning?: string; readonly warnings?: readonly ScriptedWarning[] };
 
 /** Recorded calls, newest last. Cleared by every installFakeLoopModel call. */
 export const loopCalls: LoopCall[] = [];
@@ -76,6 +82,7 @@ interface RawOptions {
   readonly prompt: readonly RawMessage[];
   readonly tools?: readonly { readonly name: string }[];
   readonly toolChoice?: { readonly type: string; readonly toolName?: string };
+  readonly providerOptions?: Record<string, unknown>;
 }
 
 /** Builds the scripted tool-loop model and clears the call log. */
@@ -90,11 +97,7 @@ export function installFakeLoopModel(respond: LoopResponder): ModelInstance {
       turn,
       toolNames: (options.tools ?? []).map((tool) => tool.name).toSorted(),
       prompt: firstUserText(options.prompt),
-      imageParts: options.prompt.reduce((count, message) => count + (
-        message.role === 'user' && typeof message.content !== 'string'
-          ? message.content.filter((part) => part.type === 'image' || part.type === 'file').length
-          : 0
-      ), 0),
+      imageParts: countImages(options.prompt),
       lastPrompt: lastUserText(options.prompt),
       userMessages: options.prompt.filter((message) => message.role === 'user').length,
       toolResults,
@@ -109,10 +112,26 @@ export function installFakeLoopModel(respond: LoopResponder): ModelInstance {
           : options.toolChoice.type === 'tool'
             ? `tool:${options.toolChoice.toolName ?? ''}`
             : options.toolChoice.type,
+      ...(options.providerOptions === undefined ? {} : { providerOptions: options.providerOptions }),
       toolCallOptions: options.prompt.flatMap((message) =>
         message.role === 'assistant' && typeof message.content !== 'string'
           ? message.content.filter((part) => part.type === 'tool-call').map((part) => part.providerOptions)
           : [],
+      ),
+      reasoningParts: options.prompt.reduce(
+        (count, message) =>
+          count +
+          (message.role === 'assistant' && typeof message.content !== 'string'
+            ? message.content.filter((part) => part.type === 'reasoning').length
+            : 0),
+        0,
+      ),
+      assistantText: options.prompt.flatMap((message) =>
+        message.role !== 'assistant'
+          ? []
+          : typeof message.content === 'string'
+            ? [message.content]
+            : message.content.flatMap((part) => ((part.type === 'text' || part.type === 'reasoning') && part.text !== undefined ? [part.text] : [])),
       ),
     };
     loopCalls.push(call);
@@ -129,11 +148,12 @@ export function installFakeLoopModel(respond: LoopResponder): ModelInstance {
     }
     const object = answer as
       | { readonly text: string; readonly reasoning?: string; readonly warnings?: readonly ScriptedWarning[] }
-      | { readonly toolCalls: readonly LoopToolCall[]; readonly reasoning?: string; readonly warnings?: readonly ScriptedWarning[] };
+      | { readonly toolCalls: readonly LoopToolCall[]; readonly text?: string; readonly reasoning?: string; readonly warnings?: readonly ScriptedWarning[] };
     const reasoning =
       object.reasoning === undefined ? [] : [{ type: 'reasoning' as const, text: object.reasoning }];
     if ('toolCalls' in object) {
-      return scriptedResult([...reasoning, ...object.toolCalls.map(toPart)], 'tool-calls', object.warnings);
+      const prose = object.text === undefined ? [] : [{ type: 'text' as const, text: object.text }];
+      return scriptedResult([...reasoning, ...prose, ...object.toolCalls.map(toPart)], 'tool-calls', object.warnings);
     }
     return scriptedResult([...reasoning, { type: 'text' as const, text: object.text }], 'stop', object.warnings);
   });
@@ -201,4 +221,22 @@ export function nodeIdFor(observedText: string, pattern: RegExp): string {
 export function imagePointFor(resultText: string, css: { readonly x: number; readonly y: number }): { x: number; y: number } {
   const scale = Number(/\((\d+(?:\.\d+)?) per CSS pixel\)/.exec(resultText)?.[1] ?? '1');
   return { x: Math.round(css.x * scale), y: Math.round(css.y * scale) };
+}
+
+/** Counts image parts only in SDK evidence containers, never in arbitrary tool JSON. */
+function countImages(messages: readonly RawMessage[]): number {
+  let count = 0;
+  for (const message of messages) {
+    if (typeof message.content === 'string') continue;
+    for (const part of message.content) {
+      if (message.role === 'user' && (part.type === 'image' || part.type === 'file')) count += 1;
+      if (message.role !== 'tool' || part.type !== 'tool-result' || part.output?.type !== 'content') continue;
+      if (!Array.isArray(part.output.value)) continue;
+      count += part.output.value.filter((item: unknown) => {
+        if (typeof item !== 'object' || item === null || !('type' in item)) return false;
+        return item.type === 'image-data' || item.type === 'file-data' || item.type === 'image' || item.type === 'file';
+      }).length;
+    }
+  }
+  return count;
 }

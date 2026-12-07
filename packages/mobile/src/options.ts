@@ -40,8 +40,14 @@ export type DevicePermission = (typeof DEVICE_PERMISSIONS)[number];
 /** A permission's state: held, refused, or not asked for yet, so the OS asks again. */
 export type PermissionState = 'grant' | 'deny' | 'reset';
 
-/** Permissions an app holds when it launches, by name. */
-export type LaunchPermissions = Readonly<Partial<Record<DevicePermission, PermissionState>>>;
+/**
+ * Permissions an app holds when it launches, by name, or `'all'` to grant
+ * every one the platform can. On Android that is each runtime permission the
+ * app declares; the rest are skipped. On an iOS simulator it is each privacy
+ * service the runtime can set, location `always` included. The simulator
+ * refuses to set notifications.
+ */
+export type LaunchPermissions = Readonly<Partial<Record<DevicePermission, PermissionState>>> | 'all';
 
 /**
  * Options of the device engine: which devices it drives and how. The app
@@ -50,27 +56,39 @@ export type LaunchPermissions = Readonly<Partial<Record<DevicePermission, Permis
  * `undefined`, so values read straight from `process.env` need no
  * conditional spread.
  */
-export interface MobileOptions {
+export interface MobileOptions<Platform extends MobilePlatform = MobilePlatform> {
   /** Platform the target's device runs. */
-  readonly platform: MobilePlatform;
+  readonly platform: Platform;
   /**
    * Device to use: a simulator or emulator by name, simulator UDID, or
    * emulator serial (`emulator-5554`), or a connected phone by name. A list
-   * is a pool: the
-   * engine declares one worker per entry and worker slot `n` drives the
-   * `n`th, so `workers` at or above the pool size runs the target's files
-   * across every device at once. Omitted, the pool is every booted device of
-   * the platform at `prepare`, as many as the run has slots; with none booted,
-   * agent-device boots one. A `DeviceProvider` leases hosted devices instead:
-   * one per worker slot at `prepare`, each driven through the daemon and
-   * client configuration the lease names, all released when the run ends.
+   * is a pool: the engine declares one worker per entry and worker slot `n`
+   * drives the `n`th, so `workers` at or above the pool size runs the target's
+   * files across every device at once. Omitted, the pool is every booted device
+   * of the platform at `prepare` that no other agent-device session holds, as
+   * many as the run has slots. A paired iPhone or iPad that is reachable (USB or network) counts as booted and
+   * joins the pool. With none booted, agent-device boots a shut-down one: on
+   * iOS an iPhone over an iPad over an Apple TV, on Android a phone or tablet
+   * over a TV, then the newest OS, then name order (a stopped Android emulator
+   * reports no OS version, so the name decides). With every booted one held,
+   * `prepare` fails. A `DeviceProvider` leases hosted devices
+   * instead: one per worker slot at `prepare`, each driven through the daemon
+   * and client configuration the lease names. A replacement worker resumes a
+   * healthy agent-device session on the same lease. Forced worker shutdown
+   * can close the session. `device.closeApp()` ends the agent-device session,
+   * allowing another session to take the device. If agent-device has not
+   * confirmed a recording stop, the engine resets the recording before the
+   * next attempt. This reset also ends the session. The provider lease stays
+   * held until run end. At run end, the engine closes its sessions and the
+   * provider releases its leases.
    */
   readonly device?: string | readonly string[] | DeviceProvider | undefined;
   /**
    * agent-device session name, before the worker slot: slot `n` drives its
    * device under `<session>-<n>`, `e2e-<target name>-<n>` by default. One run
    * per session at a time: concurrent runs on the same session interleave
-   * taps.
+   * taps. Without this option a `launch()` host
+   * drives `e2e-<target name>-<host token>-<n>`, a session of its own.
    */
   readonly session?: string | undefined;
   /**
@@ -81,14 +99,16 @@ export interface MobileOptions {
   readonly snapshot?: 'full' | 'interactive' | undefined;
   /**
    * How long the UI must hold still after a tap, fill, screen scroll, or
-   * back before the action counts as landed, in milliseconds; `false` skips
-   * the wait. The wait keeps the observation that follows an action off a
-   * transition frame; the runner's own polling (`expect`, actions waiting
-   * for their node) covers the rest, so a short window suffices. Default
-   * 150. Every frame of a running animation changes the tree, so a 150 ms
+   * back before the agent observes again, in milliseconds; `false` skips the
+   * wait. The wait keeps that observation off a transition frame; the runner's
+   * own polling (`expect`, actions waiting for their node) covers the rest,
+   * so a short window suffices. Default 150.
+   * Every frame of a running animation changes the tree, so a 150 ms
    * window still catches a transition in flight; raise it for slow devices
    * or apps that settle in stages, or lower it to 0 to keep only the first
-   * re-observation.
+   * re-observation. A test's steps do not settle, except `device.back()`:
+   * `expect` verifies their outcome, and `transition` covers a control that is
+   * still arriving.
    */
   readonly settle?: number | false | undefined;
   /**
@@ -97,16 +117,20 @@ export interface MobileOptions {
    * 500, the length of a modal or screen transition. Accessibility frames
    * report a control's final position from the first frame of a transition,
    * so this budget is the only thing that keeps a test from tapping a point
-   * the control has not reached; controls already on screen at the same
-   * place before the action are acted on at once. Raise it for slower
-   * transitions.
+   * the control has not reached. Unmoved controls are acted on immediately
+   * only when keyboard visibility is unchanged. Opening or closing the
+   * keyboard also uses the remaining budget. Screen swipes in tests wait out
+   * the remaining budget before scrolling. Raise it for slower transitions.
    */
   readonly transition?: number | undefined;
   /**
-   * Whether a video recording draws agent-device's touch indicator where a
-   * test tapped. Default `true`. `false` records the plain screen, and skips
-   * the pass that draws the indicator once the recording stops: on a hosted
-   * daemon that pass can outlast the attempt's `cleanupTimeout`.
+   * Whether a video the engine records through agent-device draws its touch
+   * indicator where a test tapped. Default `false`, which records the plain
+   * screen. `true` adds a pass that draws the indicator while the recording
+   * stops, for every attempt recorded this way, including one whose video
+   * `retain-on-failure` then discards. That pass counts against the attempt's
+   * `cleanupTimeout` and can outlast it on a slow host. A device provider's
+   * own recording ignores this option.
    */
   readonly videoTouches?: boolean | undefined;
 }

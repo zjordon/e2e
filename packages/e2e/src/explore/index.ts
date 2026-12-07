@@ -8,31 +8,36 @@
  * rides along as `run.explore`.
  */
 
-import { MAX_PARAMS_BYTES } from '../agent/act-validation.ts';
-import type { ModuleRegistration, RegisteredTest } from '../collect/registry.ts';
+import { MAX_PARAMS_BYTES } from '@e2e-dev/core/lib/agent/act-validation';
+import { fixtureNames } from '../collect/fixture-names.ts';
+import type { ModuleRegistration, RegisteredTest, TestBody } from '../collect/registry.ts';
 import { selectTargets } from '../collect/select.ts';
 import { discoverConfig, loadConfigModule, missingConfigError } from '../config/load.ts';
-import { missingModelError, resolveAgentConfig } from '../config/agent.ts';
-import { resolveConfig, type ResolvedConfig, type ResolvedCredential, type ResolvedTarget } from '../config/resolve.ts';
-import { ConfigurationError } from '../internal/errors.ts';
+import { type ResolvedConfig, type ResolvedCredential, type ResolvedTarget } from '@e2e-dev/core/lib/config/resolve';
+import { resolveConfig } from '../config/resolve-run.ts';
+import { launchesPinnedApp } from '@e2e-dev/core/lib/config/targets';
+import { ConfigurationError } from '@e2e-dev/core/lib/internal/errors';
+import { builtinId } from '../report/builtin-id.ts';
 import type { ReportExplore } from '../report/build.ts';
+import { validateChangedSince } from '../run/changes.ts';
 import type { RunEventSink } from '../run/events.ts';
+import type { RunnerOutput } from '../run/process-output.ts';
 import { run, type RunOutcome } from '../run/runner.ts';
-import { staticSecretLedger } from '../run/secrecy.ts';
-import type { AgentConfig, BuiltinReporter, E2EConfig, RecordingMode } from '../types.ts';
+import { registerStaticSecrets, staticOutputLedger, staticSecretLedger } from '@e2e-dev/core/lib/run/secrecy';
+import type { RecordingMode } from '@e2e-dev/core/lib/types';
+import type { BuiltinReporter, E2EConfig } from '../run-types.ts';
 import { createExploreBody } from './body.ts';
-import { explorerAgent, withFindingTool } from './executor.ts';
+import { STEP_BOUNDS, TIMEOUT_BOUNDS } from './bounds.ts';
+import { changeContext, readExploreChange, type ChangeBrief, type ExploreChange } from './change.ts';
+import { readPullRequest } from './pull-request.ts';
+import { resolveExplorer } from './executor.ts';
 import { signedInContext, type PlanAccount } from './plan.ts';
 import { ExploreState } from './state.ts';
 
 const DEFAULT_GOAL = 'Explore the app and find bugs';
-/** Exploration steps per run: breadth first, and diminishing returns come fast. */
-export const STEP_BOUNDS = { min: 1, max: 12, default: 8 } as const;
-/** The run's wall clock in milliseconds: three to fifteen minutes. */
-export const TIMEOUT_BOUNDS = { min: 180_000, max: 900_000, default: 600_000 } as const;
+/** The goal with `--changed-since` and none given: the change is the scope. */
+const DEFAULT_CHANGE_GOAL = 'Explore what this change affects and find bugs in it';
 const MAX_GOAL_CHARS = 2_000;
-/** Each step's action and model-call budget when the config sets none: a charter is longer than a scripted step. */
-const DEFAULT_STEP_BUDGET = 40;
 /** One charter's own deadline; the run's remaining time caps it. */
 const STEP_TIMEOUT_MS = 240_000;
 /** Added to the test timeout so the body's own clock ends the exploration before the attempt's does. */
@@ -62,6 +67,12 @@ export interface ExploreOptions {
    * `COLLECTION_ERROR` before any process starts.
    */
   readonly session?: string | undefined;
+  /**
+   * A git ref, such as `origin/main`, to explore the change since: the
+   * planner reads what differs from the merge base of the ref and HEAD, and
+   * plans its charters from it. With no `goal`, the goal is the change.
+   */
+  readonly changedSince?: string | undefined;
   readonly maxSteps?: number | undefined;
   readonly timeoutMs?: number | undefined;
   readonly headed?: boolean | undefined;
@@ -83,10 +94,21 @@ export interface ExploreOptions {
    * root then.
    */
   readonly rawConfig?: E2EConfig | undefined;
-  /** Notices decided before the run starts: the target chosen, a replaced executor. */
+  /**
+   * Notices decided before the run starts: the target chosen, a replaced
+   * executor. Without it, the run emits them as `run` notices once it has
+   * started, where `explore` on `e2e/runner` delivers them through `onEvent`.
+   */
   readonly notice?: ((message: string) => void) | undefined;
   /** A second sink on the run's event spine, beside the reporters, as `run` takes. */
   readonly onEvent?: RunEventSink | undefined;
+  /** Suppresses the list reporter, as `run` takes. */
+  readonly quiet?: boolean | undefined;
+  /**
+   * The output a public run owns, as `run` takes: what user code prints is
+   * redacted, and held while the config loads, until its secrets are known.
+   */
+  readonly processOutput?: RunnerOutput | undefined;
 }
 
 export interface ExploreOutcome extends RunOutcome {
@@ -104,45 +126,65 @@ export interface ExploreOutcome extends RunOutcome {
 export async function explore(options: ExploreOptions = {}): Promise<ExploreOutcome> {
   const cwd = options.cwd ?? process.cwd();
   const env = options.env ?? process.env;
-  const notice = options.notice ?? (() => undefined);
-  const goal = resolveGoal(options.goal);
+  const earlyNotices: string[] = [];
+  const notice = options.notice ?? ((message: string) => void earlyNotices.push(message));
+  const givenGoal = validGoal(options.goal);
+  validateChangedSince(options.changedSince);
   const budgets = {
     maxSteps: resolveBounded(options.maxSteps, STEP_BOUNDS, 'maxSteps'),
     timeoutMs: resolveBounded(options.timeoutMs, TIMEOUT_BOUNDS, 'timeout'),
   };
 
-  const { raw, projectRoot } = await loadRawConfig(options, cwd);
-  const resolveOptions = { projectRoot, env, cli: options.agent === undefined ? {} : { agents: [options.agent] } };
-  const resolved = resolveConfig(raw, resolveOptions);
+  // As `run`: stdout holds only what a reporter prints there, so what the
+  // config prints lands on stderr. An embedded run keeps its own streams.
+  if (options.quiet !== true) options.processOutput?.leaveStdout();
+  // The config's secrets are known to the process before what its top-level
+  // code printed is released, as `run` loads its config.
+  const loadConfig = async (): Promise<{ raw: E2EConfig; projectRoot: string; resolved: ResolvedConfig }> => {
+    const { raw, projectRoot } = await loadRawConfig(options, cwd);
+    const resolved = resolveConfig(raw, { projectRoot, env, cli: options.agent === undefined ? {} : { agents: [options.agent] } });
+    registerStaticSecrets(resolved.allSecrets);
+    // The json reporter's document is alone on stdout, in an embedded run too.
+    if (resolved.reporters.some((reporter) => builtinId(reporter) === 'json')) options.processOutput?.leaveStdout();
+    return { raw, projectRoot, resolved };
+  };
+  const { raw, projectRoot, resolved } = await (options.processOutput === undefined
+    ? loadConfig()
+    : options.processOutput.withholdDuring(loadConfig));
   const target = pickTarget(resolved.targets, options.target, notice);
+  const change = await exploreChange(options.changedSince, projectRoot, env, resolved.allSecrets, options.interruptSignal, notice);
+  const goal = givenGoal ?? (change === undefined ? DEFAULT_GOAL : DEFAULT_CHANGE_GOAL);
   const accounts = credentialAccounts(resolved.credentials);
   // An exploration runs as exactly one agent: the one named, else `default`.
   const agentName = resolved.agentNames[0]!;
   if (agentName !== 'default') notice(`exploring with agent "${agentName}"`);
 
-  const state = new ExploreState(redactGoal(goal, resolved.allSecrets), budgets);
-  const explorer = explorerAgent({ state, agentName, entry: raw.agents?.[agentName], resolved: resolved.agent, notice });
-  const resolvedExplorer = resolveAgentConfig(exploreAgentConfig(explorer), `agents.${agentName}`);
-  // Every exploration step calls the model, a custom executor's included,
-  // since the built-in agent replaces it: no model is a failure before
-  // anything starts, not a run-level one once the first step asks.
-  if (resolvedExplorer.model === undefined) {
-    throw missingModelError(agentName, 'explore runs the built-in agent, which requires a model');
-  }
+  const state = new ExploreState(redactGoal(goal, resolved.allSecrets), budgets, { change: change?.report });
+  const explorer = resolveExplorer({ state, agentName, entry: raw.agents?.[agentName], resolved: resolved.agent, notice });
   // The explorer replaces the agent for the exploration alone: a setup test
   // `--session` pulls in runs as the project's own agents, with its cache and
   // retries. The exploration pins no retries and runs with the cache off.
-  const explorerAgents = new Map(resolved.agents).set(agentName, withFindingTool(resolvedExplorer, state));
+  const explorerAgents = new Map(resolved.agents).set(agentName, explorer);
+  // The exploration is bounded by its own `--timeout`, not `maxDuration`.
+  const { maxDuration: _maxDuration, ...runConfig } = raw;
   const outcome = await run({
     cwd: projectRoot,
-    rawConfig: raw,
+    rawConfig: runConfig,
     agent: options.agent,
     env,
     tests: {
       file: EXPLORE_FILE,
-      registration: exploreRegistration(state, { openApp: target.app.base !== undefined, accounts, session: options.session }),
+      registration: exploreRegistration(state, {
+        openApp: target.app.base !== undefined || launchesPinnedApp(target),
+        accounts,
+        session: options.session,
+        brief: change?.brief,
+        // A goal someone wrote asks for exploration: only the default one may be skipped.
+        skippable: change?.brief.complete === true && givenGoal === undefined,
+      }),
       agents: explorerAgents,
       explore: state,
+      notices: earlyNotices,
     },
     targetIds: [target.name],
     headed: options.headed,
@@ -155,6 +197,8 @@ export async function explore(options: ExploreOptions = {}): Promise<ExploreOutc
     interruptSignal: options.interruptSignal,
     forceSignal: options.forceSignal,
     onEvent: options.onEvent,
+    quiet: options.quiet,
+    processOutput: options.processOutput,
   });
   return { ...outcome, explore: state.snapshot() };
 }
@@ -166,9 +210,34 @@ async function loadRawConfig(options: ExploreOptions, cwd: string): Promise<{ ra
   return { raw: await loadConfigModule(discovered.configPath), projectRoot: discovered.projectRoot };
 }
 
-function resolveGoal(goal: string | undefined): string {
+/**
+ * The change `changedSince` names, read before anything starts, so a ref git
+ * cannot measure from fails as a bad flag does, with the pull request the CI
+ * job in `env` runs for. Every text git and the pull request give is
+ * redacted of the config's static secrets, fragments included, before the
+ * brief cuts it. No change since the base is a notice; the brief says so.
+ */
+async function exploreChange(
+  changedSince: string | undefined,
+  projectRoot: string,
+  env: NodeJS.ProcessEnv,
+  secrets: ResolvedConfig['allSecrets'],
+  signal: AbortSignal | undefined,
+  notice: (message: string) => void,
+): Promise<ExploreChange | undefined> {
+  if (changedSince === undefined) return undefined;
+  const { redactFragments } = staticOutputLedger(secrets);
+  const interrupt = signal ?? new AbortController().signal;
+  const pullRequest = await readPullRequest(env, interrupt);
+  const change = await readExploreChange({ cwd: projectRoot, changedSince, signal: interrupt, redact: redactFragments, pullRequest });
+  if (change.report.files === 0) notice(`no files changed since ${changedSince}`);
+  return change;
+}
+
+/** The goal given, trimmed, or undefined when none was; one past `MAX_GOAL_CHARS` is `INVALID_CONFIG`. */
+function validGoal(goal: string | undefined): string | undefined {
   const trimmed = goal?.trim() ?? '';
-  if (trimmed === '') return DEFAULT_GOAL;
+  if (trimmed === '') return undefined;
   if (trimmed.length > MAX_GOAL_CHARS) {
     throw new ConfigurationError('INVALID_CONFIG', `the goal must be at most ${MAX_GOAL_CHARS} characters, got ${trimmed.length}`);
   }
@@ -223,18 +292,6 @@ function pickTarget(targets: readonly ResolvedTarget[], requested: string | unde
 }
 
 /**
- * The explorer's agents entry with per-step budgets that default higher than
- * a scripted step's, a charter being longer.
- */
-function exploreAgentConfig(explorer: AgentConfig): AgentConfig {
-  return {
-    ...explorer,
-    maxSteps: explorer.maxSteps ?? DEFAULT_STEP_BUDGET,
-    maxModelCalls: explorer.maxModelCalls ?? DEFAULT_STEP_BUDGET,
-  };
-}
-
-/**
  * The accounts every charter carries, bounded to what a step parameter holds.
  * Measured as the step sees them: the usernames and the secret placeholders
  * the passwords become there.
@@ -265,10 +322,22 @@ function credentialAccounts(credentials: ReadonlyMap<string, ResolvedCredential>
  */
 function exploreRegistration(
   state: ExploreState,
-  start: { readonly openApp: boolean; readonly accounts: readonly PlanAccount[]; readonly session: string | undefined },
+  start: {
+    readonly openApp: boolean;
+    readonly accounts: readonly PlanAccount[];
+    readonly session: string | undefined;
+    readonly brief: ChangeBrief | undefined;
+    readonly skippable: boolean;
+  },
 ): ModuleRegistration {
   const title = state.goal;
-  const { session } = start;
+  const { openApp, accounts, session, brief, skippable } = start;
+  // The change rides in the trusted context, never in a step's label: the
+  // planner reads it, the explorer judges against it, and the report and
+  // the trace page never copy it; only the opt-in AI trace records prompts.
+  const context = [...(session === undefined ? [] : [signedInContext(session)]), ...(brief === undefined ? [] : [changeContext(brief.text)])];
+  // Registered by hand, so typed here the way `test()` types a body: it receives the attempt's fixtures.
+  const body = createExploreBody({ state, stepTimeoutMs: STEP_TIMEOUT_MS, openApp, accounts, session, change: brief === undefined ? undefined : { skippable } }) as TestBody;
   const test: RegisteredTest = {
     kind: 'test',
     title,
@@ -277,12 +346,15 @@ function exploreRegistration(
     options: {
       timeout: state.budgets.timeoutMs + TIMEOUT_GRACE_MS,
       retries: 0,
-      agentContext: [`Exploration goal: ${state.goal}`, ...(session === undefined ? [] : [signedInContext(session)])].join('\n'),
+      // The goal reaches every prompt as the test's title (`Test: <goal>`).
+      ...(context.length === 0 ? {} : { agentContext: context.join('\n\n') }),
       ...(session === undefined ? {} : { session }),
     },
     sessions: [],
     tags: [],
-    fn: createExploreBody({ state, stepTimeoutMs: STEP_TIMEOUT_MS, ...start }),
+    fn: body,
+    // Registered by hand, so parsed here the way `test()` parses a body.
+    names: fixtureNames(body, 'the explore test'),
     fixtures: [],
     group: undefined,
     mode: 'normal',

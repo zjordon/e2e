@@ -1,7 +1,7 @@
 /**
  * The `e2e mcp` server: a live session on the app for a coding agent, with
  * the skill as resources, served over one stdio transport. The tool list is
- * four tools and never changes: the session's own vocabulary is a catalog
+ * four tools and never changes. The session's own vocabulary is a catalog
  * behind `call`, so it follows the config the agent opens rather than the
  * config the server started next to. Streams are injected, so the CLI hands
  * it the process's and a test hands it pipes.
@@ -11,11 +11,13 @@ import type { Readable, Writable } from 'node:stream';
 import { McpServer, ResourceTemplate } from '@modelcontextprotocol/server';
 import { StdioServerTransport } from '@modelcontextprotocol/server/stdio';
 import { readGuide, skillTopics } from '../cli/skill.ts';
-import { ConfigurationError, errorMessage } from '../internal/errors.ts';
-import { processSecrets } from '../run/secrecy.ts';
-import { loadProjectConfig, locateProjectConfig } from './config.ts';
+import { ConfigurationError, errorMessage } from '@e2e-dev/core/lib/internal/errors';
+import { processSecrets } from '@e2e-dev/core/lib/run/secrecy';
+import { loadEngineConfig, loadProjectConfig, locateProjectConfig } from './config.ts';
+import { userEnginesDir } from './default-engine.ts';
 import type { McpOutput } from './output.ts';
-import { SessionHost } from './session.ts';
+import { READ_WRITING_GUIDE, SessionHost } from './session.ts';
+import { connectHeldTest } from './step-attachment.ts';
 import type { McpSessionSummary } from './usage.ts';
 
 /** The client as it named itself in `initialize`. */
@@ -50,9 +52,9 @@ export interface ServeOptions {
 }
 
 const INSTRUCTIONS = `e2e is a local-first end-to-end test runner; this server drives an e2e project's app (its e2e.config.ts) live.
-Call open_session (optionally with a target, a config path, and headed: true when the user wants to watch) to get a session, its tool catalog, and the first observation. Then call {tool, args} runs any catalog tool: observe, the grammar its engine honors, type_secret, locate, screenshot, start_recording and stop_recording when the engine records video (a video of the app for a pull request), and the project's own tools; tools lists them, tools {tool} shows one tool's arguments. close_session when done.
-Several sessions can be open at once, each with its own browser or device, so parallel agents (subagents) each open their own: pass the session id from open_session to every tools, call, and close_session.
-Write deterministic tests (tests/*.e2e.ts) from what you saw and run them with the CLI: npx e2e run <file>. Resources e2e://guide and e2e://guide/{topic} hold the writing guide.`;
+open_session returns a session ID and the session's tools. call {tool, args} runs one of those tools; call {tool: "observe"} lists the screen. close_session when done.
+Several sessions can be open at once, so each parallel agent can open its own browser or device. Pass the session ID from open_session to tools, call, and close_session.
+${READ_WRITING_GUIDE} Write the test (tests/*.e2e.ts) while you walk the flow, adding each step to the file as you take it, and run it with npx e2e run tests/x.e2e.ts. To fix a failing test, open_session {test: "tests/x.e2e.ts:12"} runs it in a session and stops on the screen where it failed. Resources e2e://guide and e2e://guide/{topic} hold the guides.`;
 
 type LogLevel = 'info' | 'warning' | 'error';
 
@@ -70,8 +72,11 @@ export async function serveMcp(options: ServeOptions): Promise<number> {
 
   const output = options.output;
   const host = new SessionHost({
+    connectAttachment: (id, sessionId, signal) =>
+      connectHeldTest(options.cwd, options.version, id, sessionId, signal, (text) => log('info', text)),
     locateConfig: (configPath) => locateProjectConfig({ cwd: options.cwd, configPath: configPath ?? options.configPath }),
-    loadConfig: (configPath) => loadProjectConfig(configPath, options.env),
+    loadConfig: (configPath, graph) => loadProjectConfig(configPath, options.env, graph),
+    loadEngineConfig: (session) => loadEngineConfig({ cwd: options.cwd, configPath: options.configPath, env: options.env, enginesDir: userEnginesDir() }, session),
     withholdOutput: output === undefined ? undefined : (load) => output.withholdDuring(load),
     env: options.env,
     headed: options.headed,
@@ -90,7 +95,7 @@ export async function serveMcp(options: ServeOptions): Promise<number> {
       {
         description: spec.description,
         inputSchema: spec.inputSchema,
-        annotations: { readOnlyHint: spec.readOnly, openWorldHint: false },
+        annotations: { readOnlyHint: spec.readOnly, openWorldHint: spec.openWorld },
       },
       (args, ctx) => {
         const call = () => spec.call(args, { signal: ctx.mcpReq.signal });

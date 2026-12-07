@@ -1,14 +1,15 @@
-/** EAS Simulators' hosted iOS simulators and Android emulators as a `DeviceProvider` for the mobile engine. */
+/** Expo Simulators' hosted iOS simulators and Android emulators as a `DeviceProvider` for the mobile engine. */
 
 import { setTimeout as sleep } from 'node:timers/promises';
 import type { DeviceLease, DeviceProvider, DeviceReleaseContext, DeviceRequest } from '@e2e-dev/mobile';
+import { installLeasedApp } from '@e2e-dev/mobile/lease';
 import { ConfigurationError, rejectUnknownKeys } from 'e2e/engine';
 import { easSessions, type EasSessionState, type EasSessions } from './client.ts';
 import { EXPO_TOKEN, expoCredentials } from './credentials.ts';
 import { appConfigProjectId } from './project.ts';
 
 /**
- * EAS stops a session no agent-device command reached for this long: the
+ * Expo stops a session no agent-device command reached for this long: the
  * backstop for a run that died before the engine could release its lease.
  */
 const DEFAULT_MAX_IDLE_TIME_MINUTES = 10;
@@ -26,8 +27,8 @@ const STARTUP_TIMEOUT_MS = 15 * 60_000;
 const POLL_FAILURES_TOLERATED = 3;
 
 /**
- * When EAS stops each ready session a run holds for idling, by run and
- * session id, across every `easSimulators()` of the run: targets prepare one
+ * When Expo stops each ready session a run holds for idling, by run and
+ * session id, across every `expoSimulators()` of the run: targets prepare one
  * after another in the runner process, so a target's ready sessions sit idle
  * while the next target's queue.
  */
@@ -35,12 +36,12 @@ const idleDeadlines = new Map<string, Map<string, number>>();
 
 /**
  * The project id each run reads from an app config, by run and project root,
- * across every `easSimulators()` of the run, so two targets of one app read it
+ * across every `expoSimulators()` of the run, so two targets of one app read it
  * once. A failed read is not kept.
  */
 const projectIds = new Map<string, Promise<string>>();
 
-/** Every option `easSimulators()` takes, kept equal to `EasSimulatorsOptions` by the compiler. */
+/** Every option `expoSimulators()` takes, kept equal to `ExpoSimulatorsOptions` by the compiler. */
 const OPTION_KEYS: readonly string[] = Object.keys({
   projectId: true,
   buildId: true,
@@ -50,10 +51,10 @@ const OPTION_KEYS: readonly string[] = Object.keys({
   maxDurationMinutes: true,
   agentDeviceVersion: true,
   tags: true,
-} satisfies Record<keyof EasSimulatorsOptions, true>);
+} satisfies Record<keyof ExpoSimulatorsOptions, true>);
 
-/** What `easSimulators()` takes: the Expo project, the app each simulator starts with, and the simulator itself. */
-export interface EasSimulatorsOptions {
+/** What `expoSimulators()` takes: the Expo project, the app each simulator starts with, and the simulator itself. */
+export interface ExpoSimulatorsOptions {
   /**
    * The Expo project the sessions belong to: its id, not its slug. Absent,
    * `extra.eas.projectId` of the app config in the project root, the id
@@ -62,62 +63,68 @@ export interface EasSimulatorsOptions {
    */
   readonly projectId?: string | undefined;
   /**
-   * EAS Build EAS installs and launches on every simulator before the session
-   * is ready: a simulator build (`ios.simulator: true`) or an APK. Pair it
-   * with the target's `app.bundleId` and leave `app.appPath` out.
+   * A build from Expo Build that Expo installs and launches on every
+   * simulator before the session is ready: a simulator build
+   * (`ios.simulator: true`) or an APK. Pair it with the target's
+   * `app.bundleId` and leave `app.appPath` out. With neither this nor
+   * `applicationArchiveUrl`, the target's `app.appPath` is uploaded to each
+   * simulator and installed there.
    */
   readonly buildId?: string | undefined;
-  /** URL of an app archive EAS downloads and installs in place of an EAS Build; excludes `buildId`. */
+  /** URL of an app archive Expo downloads and installs in place of a build from Expo Build; excludes `buildId`. */
   readonly applicationArchiveUrl?: string | undefined;
-  /** Simulator to start: an iOS device name or UDID (`iPhone 17 Pro`), or an Android AVD hardware profile (`pixel_9`). Absent, EAS picks. */
+  /** Simulator to start: an iOS device name or UDID (`iPhone 17 Pro`), or an Android AVD hardware profile (`pixel_9`). Absent, Expo picks. */
   readonly device?: string | undefined;
   /**
-   * Minutes without an agent-device command after which EAS stops the
-   * session. Defaults to 10, or one less than `maxDurationMinutes` when that
-   * is shorter, since EAS wants it below the duration. A session still
+   * Minutes without an agent-device command after which Expo stops the
+   * session. Must be a non-negative integer; zero omits the idle limit.
+   * Defaults to 10, or one less than `maxDurationMinutes` when that
+   * is shorter, since Expo wants it below the duration. A session still
    * queued once another session of the run has been ready for that one's
-   * limit fails the lease: EAS is stopping that one.
+   * limit fails the lease: Expo is stopping that one.
    */
   readonly maxIdleTimeMinutes?: number | undefined;
-  /** Minutes a session may run once ready before EAS stops it. Absent, the account's cap: 40, or 115 on a high-priority plan. */
+  /** Non-negative integer minutes a session may run once ready before Expo stops it. Absent, the account's cap: 40, or 115 on a high-priority plan. */
   readonly maxDurationMinutes?: number | undefined;
   /**
-   * The agent-device version EAS starts the session's daemon at. Defaults to
-   * the one `@e2e-dev/mobile` pins, so the remote daemon answers as the
-   * engine's client expects; EAS otherwise starts the latest.
+   * The agent-device version Expo starts the session's daemon at. Defaults to
+   * the one `@e2e-dev/mobile` reports for its client, so the remote daemon
+   * answers as the engine's client expects; Expo otherwise starts the latest.
    */
   readonly agentDeviceVersion?: string | undefined;
-  /** Tags on every session, beside the run's own; EAS stores them lowercased. */
+  /** Tags on every session, beside the run's own; Expo stores them lowercased. */
   readonly tags?: readonly string[] | undefined;
 }
 
 /**
- * EAS Simulators for `mobile({ device: easSimulators() })`: one hosted
+ * Expo Simulators for `mobile({ device: expoSimulators() })`: one hosted
  * simulator per worker slot, started when the run starts and stopped when it
- * ends, each driven through the agent-device daemon EAS runs beside it.
+ * ends, each driven through the agent-device daemon Expo runs beside it.
  * Every session is named after its target and slot and tagged with the run,
  * in the project `projectId` names or the app config links.
  * It authenticates with `EXPO_TOKEN` from the run's environment, else with
  * the session `eas login` stored, as eas-cli does.
  */
-export function easSimulators(options: EasSimulatorsOptions = {}): DeviceProvider {
-  rejectUnknownKeys('easSimulators()', options, OPTION_KEYS);
+export function expoSimulators(options: ExpoSimulatorsOptions = {}): DeviceProvider {
+  rejectUnknownKeys('expoSimulators()', options, OPTION_KEYS);
+  for (const key of ['maxIdleTimeMinutes', 'maxDurationMinutes'] as const) {
+    const value = options[key];
+    if (value !== undefined && (!Number.isInteger(value) || value < 0)) {
+      throw new ConfigurationError('INVALID_CONFIG', `expoSimulators: \`${key}\` must be a non-negative integer`);
+    }
+  }
   const { projectId, buildId, applicationArchiveUrl, device, maxDurationMinutes, agentDeviceVersion, tags = [] } = options;
   if (buildId !== undefined && applicationArchiveUrl !== undefined) {
-    throw new ConfigurationError('INVALID_CONFIG', 'easSimulators: pass `buildId` or `applicationArchiveUrl`, not both');
+    throw new ConfigurationError('INVALID_CONFIG', 'expoSimulators: pass `buildId` or `applicationArchiveUrl`, not both');
   }
   if (options.maxIdleTimeMinutes !== undefined && maxDurationMinutes !== undefined && options.maxIdleTimeMinutes >= maxDurationMinutes) {
-    throw new ConfigurationError('INVALID_CONFIG', 'easSimulators: `maxIdleTimeMinutes` must be below `maxDurationMinutes`, as EAS requires');
+    throw new ConfigurationError('INVALID_CONFIG', 'expoSimulators: `maxIdleTimeMinutes` must be below `maxDurationMinutes`, as Expo requires');
   }
   const idleMinutes = options.maxIdleTimeMinutes ?? (maxDurationMinutes === undefined ? DEFAULT_MAX_IDLE_TIME_MINUTES : Math.min(DEFAULT_MAX_IDLE_TIME_MINUTES, maxDurationMinutes - 1));
-  // EAS takes no idle limit of zero; a session that short runs to its duration.
+  // Expo takes no idle limit of zero; a session that short runs to its duration.
   const maxIdleTimeMinutes = idleMinutes >= 1 ? idleMinutes : undefined;
   const projectIdFor = (request: DeviceRequest): Promise<string> => {
     if (projectId !== undefined) return Promise.resolve(projectId);
-    // The peer range admits an @e2e-dev/mobile from before providers were told the project root.
-    if (typeof request.projectRoot !== 'string') {
-      return Promise.reject(new Error('reading `projectId` from the app config needs an @e2e-dev/mobile that passes `projectRoot` to device providers; upgrade it, or pass `projectId`'));
-    }
     const key = `${request.runId}\0${request.projectRoot}`;
     let resolved = projectIds.get(key);
     if (resolved === undefined) {
@@ -142,16 +149,16 @@ export function easSimulators(options: EasSimulatorsOptions = {}): DeviceProvide
     return client;
   };
   return {
-    name: 'eas-simulators',
+    name: 'expo-simulators',
     async acquire(request: DeviceRequest): Promise<DeviceLease> {
       request.signal.throwIfAborted();
       if (request.appPath !== undefined && (buildId !== undefined || applicationArchiveUrl !== undefined)) {
-        throw new Error("EAS installs the app from `buildId` or `applicationArchiveUrl`; leave the target's `app.appPath` out");
+        throw new Error("Expo installs the app from `buildId` or `applicationArchiveUrl`; leave the target's `app.appPath` out");
       }
       const appId = await projectIdFor(request);
       const client = await clientFor(request.env);
       request.signal.throwIfAborted();
-      // Not the request's signal: an interrupt that lands after EAS created the session would leave it unknown, and billed.
+      // Not the request's signal: an interrupt that lands after Expo created the session would leave it unknown, and billed.
       const created = await client.create(
         {
           appId,
@@ -168,28 +175,32 @@ export function easSimulators(options: EasSimulatorsOptions = {}): DeviceProvide
         AbortSignal.timeout(60_000),
       );
       request.log(`simulator session ${created.id}, ${created.url}`);
-      try {
-        const session = await ready(client, created.id, request);
-        if (session.openPreviewUrl !== undefined) request.log(`watch at ${session.openPreviewUrl}`);
-        if (maxIdleTimeMinutes !== undefined) {
-          let held = idleDeadlines.get(request.runId);
-          if (held === undefined) {
-            held = new Map();
-            idleDeadlines.set(request.runId, held);
-          }
-          held.set(created.id, Date.now() + maxIdleTimeMinutes * 60_000);
-        }
-        leaseClients.set(created.id, client);
-        return { id: created.id, daemon: { baseUrl: session.daemonUrl, authToken: session.daemonToken } };
-      } catch (cause) {
-        // EAS bills a session from the moment it starts, and the engine holds only leases `acquire` returned.
+      // Expo bills a session from the moment it starts, and the engine holds only leases `acquire` returned.
+      const abandon = async (what: string, cause: unknown): Promise<never> => {
+        const held = idleDeadlines.get(request.runId);
+        held?.delete(created.id);
+        if (held?.size === 0) idleDeadlines.delete(request.runId);
+        leaseClients.delete(created.id);
         const outcome = await client.stop(created.id, AbortSignal.timeout(10_000)).then(
           () => 'stopped it',
-          (stopCause: unknown) => `stopping it failed, so EAS stops it at its idle or duration limit (${stopCause instanceof Error ? stopCause.message : String(stopCause)})`,
+          (stopCause: unknown) => `stopping it failed, so Expo stops it at its idle or duration limit (${stopCause instanceof Error ? stopCause.message : String(stopCause)})`,
         );
         const reason = request.signal.aborted ? 'cancelled' : cause instanceof Error ? cause.message : String(cause);
-        throw new Error(`simulator session ${created.id} did not become ready: ${reason}; ${outcome}, ${created.url}`, { cause });
+        throw new Error(`simulator session ${created.id} ${what}: ${reason}; ${outcome}, ${created.url}`, { cause });
+      };
+      const session = await ready(client, created.id, request).catch((cause: unknown) => abandon('did not become ready', cause));
+      if (session.openPreviewUrl !== undefined) request.log(`watch at ${session.openPreviewUrl}`);
+      if (maxIdleTimeMinutes !== undefined) {
+        let held = idleDeadlines.get(request.runId);
+        if (held === undefined) {
+          held = new Map();
+          idleDeadlines.set(request.runId, held);
+        }
+        held.set(created.id, Date.now() + maxIdleTimeMinutes * 60_000);
       }
+      leaseClients.set(created.id, client);
+      const lease: DeviceLease = { id: created.id, daemon: { baseUrl: session.daemonUrl, authToken: session.daemonToken } };
+      return installLeasedApp(request, lease).catch((cause: unknown) => abandon("did not install the target's `app.appPath`", cause));
     },
     async release(lease: DeviceLease, context: DeviceReleaseContext): Promise<void> {
       for (const key of projectIds.keys()) if (key.startsWith(`${context.runId}\0`)) projectIds.delete(key);
@@ -203,12 +214,18 @@ export function easSimulators(options: EasSimulatorsOptions = {}): DeviceProvide
   };
 }
 
+/** @deprecated Use `ExpoSimulatorsOptions` instead. */
+export type EasSimulatorsOptions = ExpoSimulatorsOptions;
+
+/** @deprecated Use `expoSimulators()` instead. */
+export const easSimulators: (options?: ExpoSimulatorsOptions) => DeviceProvider = expoSimulators;
+
 /**
  * Polls a session until its agent-device daemon is reachable. Says once when
  * it has queued for two minutes, and gives up when it is still queued once
  * another session of the run has idled to its limit, boots for longer than
  * eas-cli waits, ends, or the API fails several polls in a row. The idle
- * clock counts from ready: warm-up commands may reset it at EAS, so the give
+ * clock counts from ready: warm-up commands may reset it at Expo, so the give
  * up can come that much early, never late.
  */
 async function ready(client: EasSessions, id: string, request: DeviceRequest): Promise<Extract<EasSessionState, { phase: 'ready' }>> {
@@ -233,12 +250,12 @@ async function ready(client: EasSessions, id: string, request: DeviceRequest): P
     if (state.phase === 'queued') {
       if (now >= Math.min(...(idleDeadlines.get(request.runId)?.values() ?? []))) {
         throw new Error(
-          'still queued while another session of this run idled to its `maxIdleTimeMinutes`, where EAS stops it; lower `workers` or raise `maxIdleTimeMinutes`',
+          'still queued while another session of this run idled to its `maxIdleTimeMinutes`, where Expo stops it; lower `workers` or raise `maxIdleTimeMinutes`',
         );
       }
       if (!noticed && now - queuedSince >= QUEUE_NOTICE_MS) {
         noticed = true;
-        request.log('still queued at EAS after two minutes; tests start once every worker has a simulator');
+        request.log('still queued at Expo after two minutes; tests start once every worker has a simulator');
       }
     } else {
       startedAt ??= now;

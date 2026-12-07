@@ -1,0 +1,211 @@
+---
+title: 测试过滤器
+description: "使用测试过滤器和 --changed-since 加速 CI，只运行拉取请求可能影响的测试，并优先启动最可能受变更影响的测试。"
+"og:image": "https://e2e.com/docs/images/og/filters.png?v=2de53e0ea4"
+"twitter:image": "https://e2e.com/docs/images/og/filters.png?v=2de53e0ea4"
+---
+
+import { Video } from '../snippets/video.jsx';
+
+使用 `--changed-since <ref>` 时，测试过滤器会排除自该引用以来的变更不会影响的测试，并优先启动最可能失败的测试所在的文件。决策过滤器会就每个测试询问一个[决策模型](/decision-models)，例如 Jev。不使用该标志时，例如在 `main` 分支上或本地运行时，会运行所有测试。
+
+<Video>
+  <video src="/images/filters.mp4" aria-label="并排展示两次运行。使用 --changed-since 时，决策过滤器排除了 27 个测试中的 25 个，运行在 12 秒内通过。完整运行在 30 秒后仍未结束。" muted loop playsInline controls />
+
+  使用 `--changed-since origin/main` 时，决策过滤器排除了 27 个测试中的 25 个。
+</Video>
+
+## 添加决策过滤器
+
+<CodeGroup>
+```bash npm
+npm install -D @e2e-dev/decision ai
+```
+
+```bash pnpm
+pnpm add -D @e2e-dev/decision ai
+```
+
+```bash bun
+bun add -d @e2e-dev/decision ai
+```
+</CodeGroup>
+
+```ts title="e2e.config.ts"
+import type { E2EConfig } from 'e2e';
+import { web } from '@e2e-dev/web';
+import { gateway } from 'ai';
+import { decisionFilter } from '@e2e-dev/decision';
+
+export default {
+  targets: [{ engine: web(), app: { url: 'http://localhost:3000' } }],
+  filters: [decisionFilter({ model: gateway.decisionModel('typesafe-ai/jev') })],
+} satisfies E2EConfig;
+```
+
+在 CI 中，为拉取请求传入 `--changed-since`，并为 e2e 步骤提供 AI Gateway 密钥：
+
+```yaml title=".github/workflows/e2e.yml"
+steps:
+  - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+    with:
+      fetch-depth: 0
+  # ...
+  - run: npx e2e run ${{ github.event_name == 'pull_request' && format('--changed-since origin/{0}', github.base_ref) || '' }}
+    env:
+      AI_GATEWAY_API_KEY: ${{ secrets.AI_GATEWAY_API_KEY }}
+```
+
+只在 `pull_request` 事件上传递 `--changed-since`，这样推送、合并队列和定时运行仍会运行完整套件。切勿在 `pull_request_target` 上使用它（不可信的分叉差异会与你的机密值一起运行）。`fetch-depth: 0` 为 git 提供计算合并基点所需的基准分支历史；没有它，运行会失败。
+
+决策过滤器会将分支提交与合并基点进行比较，读取差异以及测试文件和准备文件（静态机密值会被脱敏，但机密值提供方返回的值除外），并跳过受影响概率低于 20% 的测试。模型无法判定的所有内容（非常大的差异、过大的测试文件，或调用失败，例如分叉 PR 缺少 API 密钥）仍会运行，同时在输出中显示警告，并优先运行直接编辑过的测试。需要 `ai` 7.0.134+。
+
+任何能回答 `boolean` 问题的[决策模型](/decision-models)都可使用（例如通过 `@ai-sdk/typesafe-ai` 配合 `TYPESAFE_AI_API_KEY` 直接调用 `typeSafeAi.decisionModel('jev-latest')`）。可以通过 `providerOptions` 传入网关设置，例如 `{ gateway: { zeroDataRetention: true } }`。
+
+## 在本地预览
+
+<CodeGroup>
+```bash npm
+npx e2e list --changed-since origin/main
+```
+
+```bash pnpm
+pnpm exec e2e list --changed-since origin/main
+```
+
+```bash bun
+bunx e2e list --changed-since origin/main
+```
+</CodeGroup>
+
+`e2e list` 会输出过滤器跳过的每个测试及原因。它不会启动应用，模型调用与实际运行相同。请先提交变更，以便过滤器读取差异。
+
+## 哪些测试始终运行
+
+- 未传入 `--changed-since`（或自合并基点以来没有任何变更）时的完整测试套件。
+- `--last-failed` 重新运行以及后续的 `--watch` 重新运行。
+
+决策过滤器也始终会运行：
+
+- 测试文件、准备文件或已存储截图发生变化的任何测试。
+- 每当 `e2e.config.*` 或依赖锁文件（例如 `pnpm-lock.yaml`、`Podfile.lock`、`gradle.lockfile`、`Gemfile.lock`、`go.sum`、`Cargo.lock` 或 `libs.versions.toml`）发生变化时的完整测试套件。
+
+如果过滤器抛出异常、返回无效结果或在 5 分钟后超时，e2e 会记录警告，该过滤器不会排除任何测试（链中的后续过滤器仍会运行）。在其他 CI 服务上，请在 PR 构建中传入 `--changed-since origin/main`，并获取足够计算合并基点的 git 历史（参阅 [GitLab](/ci/gitlab#run-only-affected-tests)）。使用 `--shard` 时，每个分片只过滤自己的那一部分。
+
+## 优先启动最可能失败的测试
+
+决策过滤器会按受影响的可能性为每个保留的测试评分（直接编辑的测试、准备测试和快照为 100%，其余为模型给出的概率），并优先运行风险最高的文件，以便尽早暴露失败，尤其是在使用 `--max-failures` 或 CI 默认单工作进程时。在每个优先级区间内，多工作进程运行还会按[耗时历史记录](/ci#cache-the-timings-history)排序。
+
+自定义过滤器可以通过返回 0 到 1 之间的 `relevance` 分数实现相同的排序（[见下文](#write-your-own)）。
+
+## 你会看到什么
+
+- **终端**：每个过滤器一行，例如 `decision kept 7 of 77 tests, left out 70 (1 call, 17.6k tokens, $0.0007)`。决策过滤器的说明以用量结尾：模型调用次数、token 数，以及提供方报告的费用，例如 AI Gateway 会报告费用。如果分数将测试分入多个区间，后面还会出现类似 `ranked 7 of 7 tests by relevance, likeliest first` 的一行。摘要中随后会有一行 `Left out`。如果过滤器排除了所有测试，运行会通过，且不启动应用。
+- **[拉取请求评论](/github)和 `summary.md`**：标题为 `7 passed, 70 left out by filters`，并提供一张折叠表格，列出测试及其原因。
+- **`junit.xml` 和 `report.json`**：每个被排除的测试都作为跳过的用例，在报告中带有 `skip.filter`，并同时包含 `run.filters` 和 `run.changes`。参阅[报告器](/reference/reporters#test-filters)。
+
+## 调整决策过滤器
+
+包装决策过滤器以改变它判定的内容。下面的过滤器在 `infra/` 变化时运行所有测试，将这些测试不会涉及的 `apps/mobile/` 排除在变更之外，并始终运行 `smoke` 测试：
+
+```ts title="tuned-filter.ts"
+import type { TestFilter } from 'e2e';
+import { gateway } from 'ai';
+import { decisionFilter } from '@e2e-dev/decision';
+
+const decision = decisionFilter({ model: gateway.decisionModel('typesafe-ai/jev') });
+
+export const tuned = {
+  name: 'decision',
+  filter(tests, context) {
+    if (context.changes.files.some((file) => file.startsWith('infra/'))) return { exclude: {}, note: 'infra/ changed' };
+    const judged = tests.filter((test) => !test.tags.includes('smoke'));
+    const files = context.changes.files.filter((file) => !file.startsWith('apps/mobile/'));
+    if (files.length === 0) return { exclude: Object.fromEntries(judged.map((test) => [test.id, 'only apps/mobile/ changed'])) };
+    return decision.filter(judged, { ...context, changes: { ...context.changes, files } });
+  },
+} satisfies TestFilter;
+```
+
+将 `filters` 中的 `decisionFilter(...)` 替换为 `tuned`。要在某个拉取请求上运行所有测试，可在它带有 `all-tests` 标签时省略 `--changed-since`。将 `labeled` 添加到事件中，让添加标签触发运行：
+
+```yaml title=".github/workflows/e2e.yml"
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, labeled]
+# ...
+      - run: npx e2e run ${{ github.event_name == 'pull_request' && !contains(github.event.pull_request.labels.*.name, 'all-tests') && format('--changed-since origin/{0}', github.base_ref) || '' }}
+```
+
+## 编写自己的过滤器
+
+过滤器为 `{ name, filter }`：`filter` 接收测试和变更，并返回要排除的测试及每个测试的原因。它还可以用 `relevance` 为其余测试给出 0 到 1 的评分。下面的过滤器将变更路径映射到测试标签，并优先启动变更所涉及区域的测试：
+
+```ts title="areas-filter.ts"
+import type { TestFilter } from 'e2e';
+
+/** The test tags each part of the app reaches, by path from the repository root. */
+const AREAS: Readonly<Record<string, readonly string[]>> = {
+  'src/todos/': ['todos'],
+  'src/auth/': ['auth', 'smoke'],
+  'src/checkout/': ['checkout'],
+};
+/** Every tag an area reaches; a test without one always runs. */
+const AREA_TAGS: ReadonlySet<string> = new Set(Object.values(AREAS).flat());
+
+export const areas = {
+  name: 'areas',
+  filter(tests, { changes }) {
+    const reached = new Set<string>();
+    let unmapped: string | undefined;
+    for (const file of changes.files) {
+      const area = Object.keys(AREAS).find((prefix) => file.startsWith(prefix));
+      if (area === undefined) unmapped = file;
+      else for (const tag of AREAS[area] ?? []) reached.add(tag);
+    }
+    const exclude: Record<string, string> = {};
+    const relevance: Record<string, number> = {};
+    for (const test of tests) {
+      const tags = test.tags.filter((tag) => AREA_TAGS.has(tag));
+      if (tags.some((tag) => reached.has(tag))) relevance[test.id] = 1;
+      else if (tags.length > 0 && unmapped === undefined) exclude[test.id] = 'the change reaches none of its areas';
+    }
+    if (unmapped === undefined) return { exclude, relevance };
+    return { exclude, relevance, note: `${unmapped} is in no area, so areas leaves nothing out` };
+  },
+} satisfies TestFilter;
+```
+
+将它放在决策过滤器之前，让模型只判定 `areas` 保留的测试：
+
+```ts title="e2e.config.ts"
+import type { E2EConfig } from 'e2e';
+import { web } from '@e2e-dev/web';
+import { gateway } from 'ai';
+import { decisionFilter } from '@e2e-dev/decision';
+import { areas } from './areas-filter.ts';
+
+export default {
+  targets: [{ engine: web(), app: { url: 'http://localhost:3000' } }],
+  filters: [areas, decisionFilter({ model: gateway.decisionModel('typesafe-ai/jev') })],
+} satisfies E2EConfig;
+```
+
+- 未列在 `exclude` 中的测试都会运行（与保留测试同属一个串行组的已排除测试也会运行）。
+- `relevance` 将测试 ID 映射到 0 到 1 的分数（多个过滤器时取最高分）。即使是抛出异常的过滤器，也可以在错误对象上附加 `relevance` 映射，让直接变更的测试仍优先运行。
+- 过滤器按顺序链式执行，每个过滤器只看到前一个过滤器保留的测试。
+- 将 `signal` 传给所有异步操作，并在发送提示词给模型前先通过 `redact` 处理。`redact` 会遮蔽静态机密值和凭据密码（包括其中任意 8 个及以上字符的子串），但机密值提供方返回的值会原样通过。
+- 将过滤逻辑放在 `filter()` 内而非模块顶层，因为工作进程也会导入你的配置文件。
+
+类型定义请参阅 [`TestFilter`](/reference/config#testfilter)。
+
+## 下一步
+
+<CardGroup cols={2}>
+  <Card title="持续集成" icon="rotate" href="/ci">
+    为拉取请求设置检查门槛、分片和重新运行失败测试。
+  </Card>
+  <Card title="报告器" icon="file-lines" href="/reference/reporters">
+    在自己的报告器中读取 `run.changes`、`run.filters` 和 `skip.filter`。
+  </Card>
+</CardGroup>

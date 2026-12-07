@@ -9,7 +9,7 @@
 import { writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import type { Browser, CDPSession, Download, Page } from 'playwright-core';
-import { EngineError } from 'e2e/engine';
+import { EngineError } from '@e2e-dev/core/engine';
 import type { LeaseDownloads } from './provider.ts';
 import { invalidState, message } from './support.ts';
 
@@ -21,7 +21,7 @@ const browserSessions = new WeakMap<Browser, Promise<CDPSession>>();
  * under `dir` on its own disk, each file named by its download id, with the
  * download events Playwright's waiter reads left on.
  */
-export async function saveDownloadsTo(page: Page, dir: string): Promise<void> {
+export async function saveDownloadsTo(page: Page, dir: string, signal?: AbortSignal): Promise<void> {
   const context = page.context();
   const browser = context.browser();
   if (browser === null) throw invalidState('the page has no browser to set a download directory on');
@@ -38,7 +38,9 @@ export async function saveDownloadsTo(page: Page, dir: string): Promise<void> {
     browserSessions.set(browser, session);
     session.catch(() => browserSessions.delete(browser));
   }
-  await (await session).send('Browser.setDownloadBehavior', {
+  const browserSession = await session;
+  signal?.throwIfAborted();
+  await browserSession.send('Browser.setDownloadBehavior', {
     behavior: 'allowAndName',
     downloadPath: dir,
     eventsEnabled: true,
@@ -57,7 +59,7 @@ export async function saveFromBrowser(download: Download, downloads: LeaseDownlo
   if (failure !== null) throw new EngineError('ENGINE_FAILURE', `download failed: ${failure}`, { retryable: false });
   // Playwright names its own record of the file by the same download id.
   const saved = path.posix.join(downloads.dir, path.basename(await download.path()));
-  await writeFile(file, await downloads.read(saved, signal));
+  await writeFile(file, await downloads.read(saved, signal, download.suggestedFilename()));
 }
 
 /**

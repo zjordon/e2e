@@ -1,7 +1,8 @@
 /** Shared helpers for the agent-device engine: error constructors, filenames, PNG headers, gestures, the screen location and size. */
 
-import type { CaptureScreenshotResult } from 'agent-device';
-import { EngineError, type Momentum, type ScrollDirection, type ViewportSize } from 'e2e/engine';
+import type { AppDeployResult, CaptureScreenshotResult, PressOptions } from 'agent-device';
+import { EngineError, withTimeout, type Momentum, type ScrollDirection, type ViewportSize } from '@e2e-dev/core/engine';
+import type { AgentDeviceClient } from './options.ts';
 
 export interface Point {
   readonly x: number;
@@ -19,6 +20,109 @@ export function cancelled(text: string): EngineError {
   return new EngineError('CANCELLED', text, { retryable: false });
 }
 
+/**
+ * The least time an input gets to answer once sent, however little budget
+ * was left: a tap that lands is then not reported as cut off.
+ */
+const MIN_ANSWER_MS = 250;
+
+/**
+ * One operation's budget (its `timeoutMs`), which the harness signal does not
+ * enforce. Every device command the operation sends runs under it: the
+ * inputs through `send`, the snapshots and screenshots through `read`.
+ */
+export class InputBudget {
+  private readonly endsAt: number;
+  private sent = false;
+
+  /**
+   * `track` keeps the SDK request in flight, past a timeout that abandons
+   * it, until its promise settles. Cancellation can settle that promise
+   * before already accepted native work ends.
+   */
+  constructor(
+    private readonly label: string,
+    timeoutMs: number,
+    private readonly track: <T>(pending: Promise<T>) => Promise<T>,
+    private readonly signal: AbortSignal,
+  ) {
+    this.endsAt = Date.now() + timeoutMs;
+  }
+
+  /**
+   * Press requests receive caller cancellation and are cancelled when this
+   * wait expires, including its existing acknowledgement allowance.
+   */
+  press(client: AgentDeviceClient, options: PressOptions): Promise<unknown> {
+    return this.send((signal) => client.interactions.press({ ...options, signal }));
+  }
+
+  /**
+   * Sends one input with what is left of the budget. With none left it sends
+   * nothing: `OPERATION_TIMEOUT`, or `ACTION_MAY_HAVE_COMMITTED` once an
+   * earlier input of this operation went out. A gesture that holds (`holdMs`)
+   * at least as long as the budget left could only be cut off mid-gesture, so
+   * it is refused unsent. An input that does not answer in time may have
+   * landed, so it is `ACTION_MAY_HAVE_COMMITTED` and the runner never repeats it.
+   */
+  send<T>(dispatch: (signal: AbortSignal) => Promise<T>, holdMs = 0): Promise<T> {
+    const remaining = this.remainingMs();
+    if (remaining <= 0) return Promise.reject(this.spent());
+    if (holdMs >= remaining) {
+      return Promise.reject(
+        new EngineError(
+          'NOT_ACTIONABLE',
+          `${this.label} holds for ${holdMs} ms, but only ${Math.floor(remaining)} ms of its timeout are left; raise the timeout or shorten the hold`,
+          { retryable: false },
+        ),
+      );
+    }
+    const answerMs = Math.max(remaining, MIN_ANSWER_MS);
+    const deadline = new AbortController();
+    const requestSignal = AbortSignal.any([this.signal, deadline.signal]);
+    const pending = this.track(dispatch(requestSignal));
+    this.sent = true;
+    return withTimeout(pending, answerMs, () => {
+      deadline.abort();
+      return this.maybeCommitted();
+    });
+  }
+
+  /**
+   * Runs one device read with what is left of the budget. With none left it
+   * reads nothing. A read that does not answer in time is `OPERATION_TIMEOUT`,
+   * or `ACTION_MAY_HAVE_COMMITTED` once an input of this operation went out,
+   * so the runner never repeats that input.
+   */
+  read<T>(dispatch: () => Promise<T>): Promise<T> {
+    const remaining = this.remainingMs();
+    if (remaining <= 0) return Promise.reject(this.spent());
+    return withTimeout(this.track(dispatch()), remaining, () =>
+      this.sent
+        ? this.maybeCommitted()
+        : new EngineError('OPERATION_TIMEOUT', `${this.label} timed out before the device answered`, { retryable: false }),
+    );
+  }
+
+  /** Milliseconds left of the budget; zero or less once it is spent. */
+  remainingMs(): number {
+    return this.endsAt - Date.now();
+  }
+
+  /** The failure of a command the spent budget did not send. */
+  private spent(): EngineError {
+    return this.sent
+      ? this.maybeCommitted()
+      : new EngineError('OPERATION_TIMEOUT', `${this.label} timed out before it was sent`, { retryable: false });
+  }
+
+  private maybeCommitted(): EngineError {
+    return new EngineError('ACTION_MAY_HAVE_COMMITTED', `${this.label} timed out before the device answered; its input may have been dispatched`, {
+      retryable: false,
+    });
+  }
+}
+
 export function invalidState(text: string): EngineError {
   return new EngineError('INVALID_STATE', text, { retryable: false });
 }
@@ -34,18 +138,6 @@ export function unsupported(text: string): EngineError {
 /** Constrains a caller-supplied artifact label to a safe filename. */
 export function sanitizeFilename(name: string): string {
   return name.replaceAll(/[^A-Za-z0-9._-]/g, '_').slice(0, 64) || 'artifact';
-}
-
-const PNG_SIGNATURE = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a] as const;
-
-/** Reads the dimensions out of a PNG's IHDR chunk; undefined for anything else. */
-export function readPngSize(data: Uint8Array): { width: number; height: number } | undefined {
-  if (data.byteLength < 24) return undefined;
-  for (const [offset, byte] of PNG_SIGNATURE.entries()) {
-    if (data[offset] !== byte) return undefined;
-  }
-  const view = new DataView(data.buffer, data.byteOffset, data.byteLength);
-  return { width: view.getUint32(16), height: view.getUint32(20) };
 }
 
 /**
@@ -114,4 +206,29 @@ export function logicalScreenSize(
         : undefined;
   if (logical === undefined || logical.width <= 0 || logical.height <= 0) return undefined;
   return logical;
+}
+
+/**
+ * The install fields this engine reads off agent-device's response. Its
+ * `app` is left out: it echoes the `app` passed in, else the identity, else
+ * the build's path, so it cannot tell an id from a file.
+ */
+export type InstallIdentity = Pick<AppDeployResult, 'appId' | 'bundleId' | 'package'>;
+
+/**
+ * The app an install of `build` opens by: the identity agent-device reported,
+ * else the `app` it was installed as. Fails when neither names one, saying
+ * to name it with `namedBy`.
+ */
+export function installedIdentity(result: InstallIdentity, app: string | undefined, build: string, namedBy: string): { app: string; bundleId?: string } {
+  const identity = result.bundleId ?? result.package ?? result.appId;
+  const opensBy = identity ?? app;
+  if (opensBy === undefined) {
+    throw new EngineError(
+      'ENGINE_FAILURE',
+      `installed ${build}, but agent-device reported no bundle id or package for it, so nothing can open it: name the app with ${namedBy}`,
+      { retryable: false },
+    );
+  }
+  return { app: opensBy, ...(identity === undefined ? {} : { bundleId: identity }) };
 }

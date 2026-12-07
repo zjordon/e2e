@@ -51,7 +51,7 @@ describe('decision executor through the built CLI and real Chromium', () => {
         return;
       }
       const login = url.startsWith('/login');
-      response.end(`<!doctype html><html><body><h1>${login ? 'Login' : 'Todos'}</h1>${login ? '' : '<label>New todo<input id="name"></label>'}${login ? '<label>Name<input id="name"></label><label>Password<input id="password" type="password"></label>' : ''}<button id="save">${login ? 'Sign in' : 'Add'}</button><ul id="list"></ul><p role="status" id="status"></p><script>document.getElementById("save").onclick = () => {${login ? `const valid = document.getElementById("password").value === ${JSON.stringify(password)};` : 'const name = document.getElementById("name").value;'}${login ? 'document.getElementById("status").textContent = valid ? "Saved Ada" : "Invalid password";' : 'const li = document.createElement("li"); li.textContent = name; document.getElementById("list").appendChild(li);'}};</script></body></html>`);
+      response.end(`<!doctype html><html><body><h1>${login ? 'Login' : 'Todos'}</h1>${login ? '' : '<label>New todo<input id="name"></label>'}${login ? '<label>Name<input id="name"></label><label>Password<input id="password" type="password"></label>' : ''}<button id="save">${login ? 'Sign in' : 'Add'}</button><ul id="list"></ul><p role="status" id="status"></p><script>document.getElementById("save").onclick = () => {${login ? `const valid = document.getElementById("password").value === decodeURIComponent("${encodeURIComponent(password)}");` : 'const name = document.getElementById("name").value;'}${login ? 'document.getElementById("status").textContent = valid ? "Saved Ada" : "Invalid password";' : 'const li = document.createElement("li"); li.textContent = name; document.getElementById("list").appendChild(li);'}};</script></body></html>`);
     });
     const appUrl = await listen(app);
     directory = await mkdtemp(join(tmpdir(), 'e2e-decision-cli-'));
@@ -93,7 +93,7 @@ describe('decision executor through the built CLI and real Chromium', () => {
       '    return ((secret ?? entries[0]) as [string, unknown])[0];',
       '  }',
       '  const role = op === "type" || op === "typeSecret" ? "textbox" : op === "tap" ? "button" : "";',
-      '  const hit = entries.find((entry) => { const record = entry[1]; return typeof record !== "string" && record.role === role; });',
+      '  const hit = entries.find((entry) => { const record = entry[1]; return typeof record === "string" ? record.indexOf("] " + role + " ") !== -1 : record.role === role; });',
       '  return (hit ?? entries[0] as [string, unknown])[0];',
       '}',
       'export const decisionModel: DecisionExecutorOptions["model"] = {',

@@ -3,6 +3,7 @@
  * engine, an idle session closes itself, the TTL ends a session through the
  * step's own deadline, sessions open side by side up to the limit, hold their
  * engine and config until their attempt is gone, and share one app process,
+ * a session opens on a named engine where the project has no config file,
  * a shutdown cancels sessions still opening and waits for them, a cancelled
  * open stops what it started, an `open_session` that fails
  * after the attempt opened tears the attempt down and leaves the host ready
@@ -10,7 +11,7 @@
  * every open reports one usage summary when it ends.
  */
 
-import { existsSync, mkdtempSync, readdirSync, rmSync } from 'node:fs';
+import { existsSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
@@ -19,17 +20,18 @@ import { createFakeEngine, FAKE_APP, type FakeEngineBehavior, type FakeEngineHan
 import { freePort } from '../helpers/free-port.ts';
 import { gate } from '../helpers/gate.ts';
 import { startupLog, writeStartupScripts } from '../helpers/startup-scripts.ts';
+import type { EngineSession } from '../../src/mcp/config.ts';
 import type { McpSessionSummary } from '../../src/mcp/usage.ts';
-import type { RecordingMode, TargetApp } from '../../src/types.ts';
+import type { RecordingMode, TargetApp } from '@e2e-dev/core/lib/types';
 
 const sessionModule = new URL('../../dist/mcp/session.js', import.meta.url).href;
 const { SessionHost } = (await import(sessionModule)) as typeof import('../../src/mcp/session.ts');
-const resolveModule = new URL('../../dist/config/resolve.js', import.meta.url).href;
-const { resolveConfig } = (await import(resolveModule)) as typeof import('../../src/config/resolve.ts');
-const secretsModule = new URL('../../dist/secrets.js', import.meta.url).href;
-const { credentials, secrets } = (await import(secretsModule)) as typeof import('../../src/secrets.ts');
-const agentModule = new URL('../../dist/agent/public.js', import.meta.url).href;
-const { defineTool } = (await import(agentModule)) as typeof import('../../src/agent/public.ts');
+const resolveModule = new URL('../../dist/config/resolve-run.js', import.meta.url).href;
+const { resolveConfig } = (await import(resolveModule)) as typeof import('../../src/config/resolve-run.ts');
+const secretsModule = '@e2e-dev/core/lib/secrets';
+const { credentials, secrets } = (await import(secretsModule)) as typeof import('@e2e-dev/core/lib/secrets');
+const agentModule = '@e2e-dev/core/lib/agent/public';
+const { defineTool } = (await import(agentModule)) as typeof import('@e2e-dev/core/lib/agent/public');
 
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
@@ -40,7 +42,7 @@ const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 function engines(...behaviors: FakeEngineBehavior[]): { readonly next: () => FakeEngineHandle; readonly made: FakeEngineHandle[] } {
   const made: FakeEngineHandle[] = [];
   const next = (): FakeEngineHandle => {
-    const handle = createFakeEngine(behaviors[Math.min(made.length, behaviors.length - 1)] ?? {});
+    const handle = createFakeEngine({ platform: 'kiosk', ...behaviors[Math.min(made.length, behaviors.length - 1)] });
     made.push(handle);
     return handle;
   };
@@ -68,6 +70,8 @@ describe('SessionHost', { timeout: 60_000 }, () => {
     readonly tools?: Record<string, ReturnType<typeof defineTool>>;
     /** Secrets the config declares beside the admin credential. */
     readonly secrets?: Record<string, string>;
+    /** Told what each `engine` session asked for. */
+    readonly onEngineSession?: (session: EngineSession) => void;
   }
 
   /**
@@ -83,7 +87,7 @@ describe('SessionHost', { timeout: 60_000 }, () => {
         options.evaluate?.(configPath);
         const config = resolveConfig(
           {
-            targets: [{ name: 'kiosk', platform: 'kiosk', engine: engine().engine, app: options.app ?? FAKE_APP }],
+            targets: [{ name: 'kiosk', engine: engine().engine, app: options.app ?? FAKE_APP }],
             credentials: { admin: { username: 'admin', password: 'kiosk-pw' } },
             ...(options.secrets === undefined ? {} : { secrets: options.secrets }),
             ...(options.video === undefined ? {} : { video: options.video }),
@@ -92,6 +96,10 @@ describe('SessionHost', { timeout: 60_000 }, () => {
           { projectRoot: dir, env: {}, configPath },
         );
         return { ...config, configPath };
+      },
+      loadEngineConfig: async (session) => {
+        options.onEngineSession?.(session);
+        return resolveConfig({ targets: [{ engine: engine().engine, ...(session.app === undefined ? {} : { app: session.app }) }] } as never, { projectRoot: dir, env: {} });
       },
       env: {},
       headed: options.headed ?? false,
@@ -125,6 +133,18 @@ describe('SessionHost', { timeout: 60_000 }, () => {
     expect(fake.inits[1]?.headed).toBe(false);
     await headless.close('done');
     expect(fake.stats()).toMatchObject({ attemptsStarted: 2, attemptsEnded: 2, disposes: 2 });
+  });
+
+  it("launches a device target's pinned app before the first observation", async () => {
+    const fake = createFakeEngine({ device: true, scene: () => [{ id: 'greet', role: 'button', name: 'Greet' }] });
+    const device = host(() => fake, { app: { bundleId: 'com.example.greeter' } });
+    const text = await device.open({});
+    expect(text).toContain('App: com.example.greeter, launched fresh.');
+    expect(text).toMatch(/\n\nScreen: revision \S+, path \/, \d+ nodes, not listed\..*$/);
+    const methods = fake.operations.map((operation) => operation.method);
+    expect(methods.indexOf('session.restart')).toBeGreaterThan(-1);
+    expect(methods.indexOf('session.restart')).toBeLessThan(methods.indexOf('observe'));
+    await device.close('done');
   });
 
   it("lets open_session's headed override the server's default either way", async () => {
@@ -179,7 +199,7 @@ describe('SessionHost', { timeout: 60_000 }, () => {
     const opened = await Promise.all([pair.open({}), pair.open({})]);
     const [first, second] = opened.map(sessionId) as [string, string];
     expect(first).not.toBe(second);
-    expect(opened[0]).toContain(`Pass session "${first}" to every tools, call, and close_session; with several sessions open, a call without it fails.`);
+    expect(opened[0]).toContain(`Pass session "${first}" to tools, call, and close_session.`);
     await expect(pair.open({})).rejects.toMatchObject({
       code: 'SESSION_OPEN',
       message: `no session slot is free (e2e mcp --max-sessions 2): ${first} on "kiosk", ${second} on "kiosk"; close_session one first`,
@@ -220,7 +240,7 @@ describe('SessionHost', { timeout: 60_000 }, () => {
       message: `target "kiosk" gets its engine instance from a package, so every session shares it, and session ${first} is driving it; create the engine in the config or a file it imports by path, or close_session ${first} first`,
     });
     await shared.close('done');
-    expect(await shared.open({})).toContain('button "Submit"');
+    expect(await shared.open({})).toContain('\n\nScreen: revision ');
     await shared.close('done');
   });
 
@@ -245,7 +265,7 @@ describe('SessionHost', { timeout: 60_000 }, () => {
     await expect(shared.open({})).rejects.toMatchObject({ code: 'ENGINE_IN_USE' });
     released.open();
     await expect(failing).rejects.toThrow(/screen unavailable/);
-    expect(await shared.open({})).toContain('button "Submit"');
+    expect(await shared.open({})).toContain('\n\nScreen: revision ');
     await shared.close('done');
   });
 
@@ -271,7 +291,7 @@ describe('SessionHost', { timeout: 60_000 }, () => {
     released.open();
     expect(await closing).toContain(`Session ${id} closed (done)`);
     expect(await again).toBe(await closing);
-    expect(await single.open({})).toContain('button "Submit"');
+    expect(await single.open({})).toContain('\n\nScreen: revision ');
     await single.close('done');
   });
 
@@ -280,11 +300,37 @@ describe('SessionHost', { timeout: 60_000 }, () => {
     const first = sessionId(await mixed.open({}));
     await expect(mixed.open({ config: 'other.config.ts' })).rejects.toMatchObject({
       code: 'CONFIG_IN_USE',
-      message: `session ${first} is open on config ${path.join(dir, 'e2e.config.ts')}; sessions open at once share one config, because credentials and secrets resolve process-wide; open this one on that config, or close every session on it first`,
+      message: `session ${first} is open on config ${path.join(dir, 'e2e.config.ts')}; sessions open at once share one config, because credentials and secrets resolve process-wide; open this one the same way, or close every session on it first`,
     });
     await mixed.close('done');
     expect(await mixed.open({ config: 'other.config.ts' })).toContain(`config ${path.join(dir, 'other.config.ts')}`);
     await mixed.close('done');
+  });
+
+  it('opens sessions on a named engine without a config file, apart from sessions on one', async () => {
+    const asked: EngineSession[] = [];
+    const bare = host(engines().next, { maxSessions: 3, onEngineSession: (session) => asked.push(session) });
+    const text = await bare.open({ engine: { package: '@acme/kiosk', options: { lane: 2 } }, app: FAKE_APP });
+    expect(text).toContain('), headless; no config file: one target on @acme/kiosk, every other setting at its default.');
+    expect(text).toContain(`App: ${FAKE_APP.url}/`);
+    expect(asked).toEqual([{ package: '@acme/kiosk', options: { lane: 2 }, app: FAKE_APP }]);
+    // Engine sessions hold no secrets, so a second one opens beside the first; a config's session does not.
+    const second = sessionId(await bare.open({ engine: '@acme/other' }));
+    await expect(bare.open({})).rejects.toMatchObject({ code: 'CONFIG_IN_USE', message: expect.stringContaining('is open on engine defaults, with no config file;') });
+    expect(asked[1]).toEqual({ package: '@acme/other' });
+    await bare.close('done', second);
+    await bare.close('done');
+  });
+
+  it.each([
+    [{ engine: '@acme/kiosk', target: 'kiosk' }, 'target names part of a config file'],
+    [{ engine: '@acme/kiosk', config: 'e2e.config.ts' }, 'config names part of a config file'],
+    [{ engine: '@acme/kiosk', test: 'tests/a.e2e.ts' }, 'test names part of a config file'],
+    [{ app: FAKE_APP }, 'app describes the session engine opens'],
+  ])('refuses %j before anything loads', async (args, message) => {
+    const fake = createFakeEngine();
+    await expect(host(() => fake).open(args)).rejects.toMatchObject({ code: 'INVALID_ARGUMENT', message: expect.stringContaining(message) });
+    expect(fake.events).toEqual([]);
   });
 
   it('refuses a session on another config before evaluating it, so its secrets never resolve against the open session\'s', async () => {
@@ -317,6 +363,42 @@ describe('SessionHost', { timeout: 60_000 }, () => {
     expect(await (await fetch(url)).text()).toBe('ready');
     await shared.close('done', second);
     await expect(fetch(url)).rejects.toThrow();
+  });
+
+  it('names the app command it started and the port it assigned, without args or env values', async () => {
+    writeStartupScripts(dir);
+    const command = {
+      executable: process.execPath,
+      args: ['server.cjs', '{port}', '--token=arg-secret-5678'],
+      env: { DATABASE_URL: 'postgres://app:db-pass-1234@127.0.0.1:55432/app' },
+      inheritEnv: ['STRIPE_*'],
+      log: 'app log.txt',
+    };
+    const started = host(engines().next, { app: { url: 'http://127.0.0.1:0', readyUrl: 'http://127.0.0.1:{port}/health?token=query-secret-42', command } });
+    const text = await started.open({});
+    const port = /App: http:\/\/127\.0\.0\.1:(\d+)\/ \(port \1, assigned for the declared port 0\)\./.exec(text)?.[1];
+    expect(port, text).toBeDefined();
+    expect(text).toContain(
+      `Process: app.command ${JSON.stringify(process.execPath)} (ready at http://127.0.0.1:${port}/health; env DATABASE_URL; inherits STRIPE_*; log app log.txt). e2e starts no other app process for this session;`,
+    );
+    expect(text).not.toContain('db-pass-1234');
+    expect(text).not.toContain('arg-secret-5678');
+    expect(text).not.toContain('query-secret-42');
+    await started.close('done');
+
+    const external = host(engines().next);
+    expect(await external.open({})).toContain('Process: none; the target declares no app.command, so the app runs outside e2e.');
+    await external.close('done');
+  });
+
+  it('names an env function as one, without listing its variables', async () => {
+    writeStartupScripts(dir);
+    const command = { executable: process.execPath, args: ['server.cjs', '{port}'], env: () => ({ DATABASE_URL: 'postgres://app:db-pass-1234@127.0.0.1:55432/app' }) };
+    const started = host(engines().next, { app: { url: 'http://127.0.0.1:0', command } });
+    const text = await started.open({});
+    expect(text).toMatch(/Process: app\.command \S+ \(ready at [^;)]+; env from a function\)/);
+    expect(text).not.toContain('DATABASE_URL');
+    await started.close('done');
   });
 
   it('cancels a session still opening when it shuts down, waits for it, and admits none meanwhile', async () => {
@@ -388,7 +470,7 @@ describe('SessionHost', { timeout: 60_000 }, () => {
     expect(fake.stats()).toMatchObject({ attemptsStarted: 1, attemptsEnded: 1, disposes: 1 });
     broken = false;
     const text = await flaky.open({});
-    expect(text).toContain('button "Submit"');
+    expect(text).toContain('\n\nScreen: revision ');
     await flaky.close('done');
     expect(fake.stats()).toMatchObject({ attemptsStarted: 2, attemptsEnded: 2, disposes: 2 });
   });
@@ -500,6 +582,21 @@ describe('SessionHost', { timeout: 60_000 }, () => {
     expect(summaries[0]).toMatchObject({ projectToolCalls: 2, failedCalls: 1, errorCodes: new Map([['CANCELLED', 1]]) });
   });
 
+  it('answers UNKNOWN_TOOL for a name every object inherits', async () => {
+    const signal = new AbortController().signal;
+    const sessions = host(engines().next);
+    const id = sessionId(await sessions.open({}));
+    try {
+      for (const name of ['constructor', 'toString', '__proto__']) {
+        const unknown = expect.objectContaining({ code: 'UNKNOWN_TOOL' });
+        expect(() => sessions.call(id, name, {}, { signal })).toThrow(unknown);
+        expect(() => sessions.catalog(id, name)).toThrow(unknown);
+      }
+    } finally {
+      await sessions.close('done', id);
+    }
+  });
+
   it('reports one summary per open: its calls by tool, its failures by code, and how it ended', async () => {
     const summaries: McpSessionSummary[] = [];
     const counted = host(engines().next, { idleMs: 300, onSessionEnd: (summary) => summaries.push(summary) });
@@ -574,5 +671,39 @@ describe('SessionHost', { timeout: 60_000 }, () => {
     broken = false;
     await counted.close('done', id);
     expect(summaries[0]).toMatchObject({ toolCalls: new Map([['tap', 1]]), failedCalls: 1 });
+  });
+
+  it('logs a warning with recent output when a shared app command exits and restarts it for the next session', async () => {
+    writeStartupScripts(dir);
+    writeFileSync(path.join(dir, 'crashing.cjs'), `
+const fs = require('node:fs');
+setInterval(() => {
+  if (fs.existsSync('crash')) {
+    console.error('fatal: boom from shared app');
+    process.exit(1);
+  }
+}, 10);
+require('./server.cjs');
+`);
+    const port = await freePort();
+    const url = `http://127.0.0.1:${port}`;
+    const shared = host(engines().next, {
+      maxSessions: 2,
+      app: { url, command: { executable: process.execPath, args: ['crashing.cjs', String(port)], log: 'app.log' } },
+    });
+    const first = sessionId(await shared.open({}));
+    try {
+      writeFileSync(path.join(dir, 'crash'), '');
+      await expect.poll(
+        () => logs.find((entry) => entry.startsWith('warning: app:') && entry.includes('exited with code 1 after becoming ready')),
+        { timeout: 5_000 },
+      ).toContain('fatal: boom from shared app');
+      rmSync(path.join(dir, 'crash'));
+      const second = sessionId(await shared.open({}));
+      expect(startupLog(dir)).toBe('app\napp\n');
+      await shared.close('done', second);
+    } finally {
+      await shared.close('done', first).catch(() => undefined);
+    }
   });
 });

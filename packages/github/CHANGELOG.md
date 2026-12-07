@@ -1,5 +1,52 @@
 # @e2e-dev/github
 
+## 0.4.7
+
+### Patch Changes
+
+- [#1887](https://github.com/e2e-inc/e2e/pull/1887) [`198d25f`](https://github.com/e2e-inc/e2e/commit/198d25f038c5f69c697224ce22e2d73b38c97766) Thanks [@samanyudas](https://github.com/samanyudas)! - After a rerun, the merged report counts a serial test that calls `test.fixme()` in its body as executed, as it does for `test.skip()`. The pull request comment does not change.
+
+- [#2151](https://github.com/e2e-inc/e2e/pull/2151) [`29a7559`](https://github.com/e2e-inc/e2e/commit/29a755976be017d589665baf52c76f2dcdbbed5e) Thanks [@michal-e2e](https://github.com/michal-e2e)! - A sharded run's report now records its shard as `run.shard { index, total }`, and marks each test this invocation's cut gave to another shard with `skip.otherShard: true`. A `--last-failed` rerun writes `report-with-reruns.json` beside its report: the first run and every rerun since as one report. It also hands its reporters every earlier run folded together as `lastRun`, through `foldLastRun`, now exported from `e2e`. The `@e2e-dev/github` comment after a second rerun no longer shows the first pass's passing tests as not run, and a second rerun keeps the first run's evidence on disk. The fold drops deleted tests and explains failures of out-of-shard consumers without counting them in the shard's totals. `@e2e-dev/github` now needs `e2e` 0.25.0 or later.
+
+- [#2015](https://github.com/e2e-inc/e2e/pull/2015) [`23aa697`](https://github.com/e2e-inc/e2e/commit/23aa697e2627b9c0ee436ea40128b3ee8f682c1c) Thanks [@satya164](https://github.com/satya164)! - `--step` and `screen.pause()` keys now appear below the live summary, with `s` for the screen and `l` for the app log.
+  Time when every running worker is paused is excluded from the terminal's `Duration` row and the report's new `run.durationMs` field.
+
+## 0.4.6
+
+### Patch Changes
+
+- [#1965](https://github.com/e2e-inc/e2e/pull/1965) [`60d29cf`](https://github.com/e2e-inc/e2e/commit/60d29cfe4c9d88b00659e0d0e00b8973d61e7391) Thanks [@szymonrybczak](https://github.com/szymonrybczak)! - List the maintainers' `@e2e.com` addresses in `contributors`.
+
+## 0.4.5
+
+### Patch Changes
+
+- [#1672](https://github.com/e2e-inc/e2e/pull/1672) [`3735887`](https://github.com/e2e-inc/e2e/commit/373588756937562aa89c7dd7f7995ac6b16db972) Thanks [@okwasniewski](https://github.com/okwasniewski)! - Move GitHub repository metadata and CLI links to e2e-inc/e2e after the organization rename. Register the MCP server as io.github.e2e-inc/e2e.
+
+## 0.4.4
+
+### Patch Changes
+
+- [#1438](https://github.com/tester-army/e2e/pull/1438) [`d181e26`](https://github.com/tester-army/e2e/commit/d181e2645f24f9f433cd03bb5f7a2cd0cf722511) Thanks [@okwasniewski](https://github.com/okwasniewski)! - An `e2e explore` run posts its own pull request comment. Before, a job that ran `e2e run` and then `e2e explore` replaced the test results comment with the exploration's. Test run comments keep their marker, so the comments already on open pull requests are still updated. An exploration comment an earlier version posted keeps the test run's marker: the next `e2e explore` posts a new comment beside it, and a test run in the same job takes it back. A `--last-failed` rerun no longer folds in an exploration's report that shares its output directory.
+
+## 0.4.3
+
+### Patch Changes
+
+- [#1206](https://github.com/tester-army/e2e/pull/1206) [`da13624`](https://github.com/tester-army/e2e/commit/da13624d31fa6cf2204c7b99f1474d718ca1a02a) Thanks [@okwasniewski](https://github.com/okwasniewski)! - Add test filters: `filters: [decisionFilter({ model })]` from `@e2e-dev/decision` leaves out the tests a change can't affect. They run with `--changed-since <ref>`, such as `origin/main` on a pull request; without the flag every test runs. `e2e list --changed-since origin/main` previews the decision, and left-out tests show in the pull request comment, `junit.xml`, and the report. A run with nothing to run starts no engine or app, and after Ctrl-C, or a reporter that runs past its deadline, the CLI exits as soon as the output is written.
+
+## 0.4.2
+
+### Patch Changes
+
+- [#1038](https://github.com/tester-army/e2e/pull/1038) [`aa9699a`](https://github.com/tester-army/e2e/commit/aa9699a688a414769b543fcfeef4c32f46a49fac) Thanks [@rudycelekli](https://github.com/rudycelekli)! - Distinguish GitHub primary and secondary API rate limits from read-only token failures in reporter diagnostics.
+
+## 0.4.1
+
+### Patch Changes
+
+- [#1161](https://github.com/tester-army/e2e/pull/1161) [`ce4dac3`](https://github.com/tester-army/e2e/commit/ce4dac373784f87fade6808119ba537a0b4965fc) Thanks [@okwasniewski](https://github.com/okwasniewski)! - The reporter now updates a pull request comment only when its token's user wrote it. With `GITHUB_TOKEN` or a GitHub App token, which can't look up their user, any bot account's comment matches.
+
 ## 0.4.0
 
 ### Minor Changes

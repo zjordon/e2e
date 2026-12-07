@@ -17,6 +17,12 @@ name: benchmark
 # runs the agentic suite for every pull request. Never switch this workflow to `pull_request_target` to get the key
 # onto fork branches: that hands the secret to untrusted code.
 on:
+  workflow_call:
+    inputs:
+      agent-device-version:
+        description: Exact driver version for compatibility runs
+        type: string
+        default: ''
   pull_request:
   merge_group:
   push:
@@ -32,7 +38,7 @@ permissions:
   pull-requests: write
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
+  group: ${{ github.workflow }}-benchmark-${{ github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
@@ -40,10 +46,10 @@ jobs:
   # nor the benchmark app (.github/filters.yml says what does, and why a skip
   # rather than a workflow-level `paths:` filter). A manual dispatch runs them.
   changes:
-    runs-on: blacksmith-4vcpu-ubuntu-2404
+    runs-on: ubuntu-24.04
     timeout-minutes: 5
     outputs:
-      web: ${{ github.event_name == 'workflow_dispatch' || steps.filter.outputs.web == 'true' }}
+      web: ${{ inputs.agent-device-version != '' || github.event_name == 'workflow_dispatch' || steps.filter.outputs.web == 'true' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       # A pull request's files come from the API; a merge queue entry is
@@ -51,7 +57,7 @@ jobs:
       # before it, which the action fetches itself.
       - uses: dorny/paths-filter@ceb8a2b8f2d89434be7ff52d3de7ec3738c5cc9d # v4.0.3
         id: filter
-        if: ${{ github.event_name != 'workflow_dispatch' }}
+        if: ${{ github.event_name != 'workflow_dispatch' && inputs.agent-device-version == '' }}
         with:
           filters: .github/filters.yml
           predicate-quantifier: some-with-excludes
@@ -59,24 +65,26 @@ jobs:
   web:
     needs: changes
     if: ${{ needs.changes.outputs.web == 'true' }}
-    runs-on: blacksmith-4vcpu-ubuntu-2404
+    runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: pnpm/action-setup@9fd676a19091d4595eefd76e4bd31c97133911f1 # v4.2.0
-      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+      - uses: ./.github/actions/node
         with:
           node-version: 26
           cache: pnpm
-      - run: pnpm install --frozen-lockfile
+      - uses: ./.github/actions/workspace-install
+        with:
+          agent-device-version: ${{ inputs.agent-device-version }}
       - name: Install browsers
-        run: pnpm --filter @e2e-dev/web exec playwright-core install chromium --with-deps
+        uses: ./.github/actions/chromium
       - name: Build
         run: pnpm run build
       - name: Run test
         env:
           # The reporter posts the comment with the job's token.
-          GITHUB_TOKEN: ${{ github.token }}
+          GITHUB_TOKEN: ${{ inputs.agent-device-version == '' && github.token || '' }}
         run: pnpm --filter @e2e-dev/web-benchmark run test
       # The engine's tree against Chrome's accessibility tree and Playwright's
       # getByRole on every scenario, against the disagreements committed in
@@ -93,7 +101,7 @@ jobs:
       - name: Upload report
         if: ${{ !cancelled() }}
         continue-on-error: true
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: web-benchmark-web
           path: |
@@ -112,13 +120,13 @@ jobs:
       ${{ needs.changes.outputs.web == 'true'
         && (github.event_name != 'pull_request'
           || (github.event.pull_request.head.repo.full_name == github.repository && github.actor != 'dependabot[bot]')) }}
-    runs-on: blacksmith-4vcpu-ubuntu-2404
+    runs-on: ubuntu-24.04
     timeout-minutes: 30
     name: web agent
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: pnpm/action-setup@9fd676a19091d4595eefd76e4bd31c97133911f1 # v4.2.0
-      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+      - uses: ./.github/actions/node
         with:
           node-version: 26
           cache: pnpm
@@ -133,28 +141,43 @@ jobs:
               "The agentic suite needs a real provider credential."
             exit 1
           fi
-      - run: pnpm install --frozen-lockfile
+      - uses: ./.github/actions/workspace-install
+        with:
+          agent-device-version: ${{ inputs.agent-device-version }}
       - name: Install browsers
-        run: pnpm --filter @e2e-dev/web exec playwright-core install chromium --with-deps
+        uses: ./.github/actions/chromium
       - name: Build
         run: pnpm run build
       - name: Run test:agent
+        id: strict
         env:
           AI_GATEWAY_API_KEY: ${{ secrets.AI_GATEWAY_API_KEY }}
           # The reporter posts the comment with the job's token.
-          GITHUB_TOKEN: ${{ github.token }}
-        # --strict-cache: a committed recording that no longer replays fails
-        # the job instead of spending model calls on every run.
-        run: pnpm --filter @e2e-dev/web-benchmark run test:agent --strict-cache
+          GITHUB_TOKEN: ${{ inputs.agent-device-version == '' && github.token || '' }}
+        # --strict-cache: an agent.act replays its committed recording or
+        # fails the job, and never calls the model. The tests tagged `live`
+        # cannot replay whole, so the next step runs them with it.
+        run: pnpm --filter @e2e-dev/web-benchmark run test:agent --strict-cache --exclude-tag live
+      # Also after a red strict pass, so one run shows both; not when the job never got that far.
+      - name: Run the live tests
+        if: ${{ !cancelled() && (steps.strict.outcome == 'success' || steps.strict.outcome == 'failure') }}
+        working-directory: apps/web-benchmark
+        env:
+          AI_GATEWAY_API_KEY: ${{ secrets.AI_GATEWAY_API_KEY }}
+          GITHUB_TOKEN: ${{ inputs.agent-device-version == '' && github.token || '' }}
+          E2E_WEB_BENCHMARK_COMMENT: web agent live
+        run: node node_modules/e2e/dist/cli/bin.js run --config e2e.agent.config.ts --tag live --output .e2e/live
       - name: Upload report
         if: ${{ !cancelled() }}
         continue-on-error: true
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: web-benchmark-web-agent
           path: |
             apps/web-benchmark/.e2e/report.json
             apps/web-benchmark/.e2e/results
+            apps/web-benchmark/.e2e/live/report.json
+            apps/web-benchmark/.e2e/live/results
           if-no-files-found: warn
           retention-days: 7
 
@@ -164,7 +187,7 @@ jobs:
     name: benchmark gate
     needs: [changes, web, web-agent]
     if: ${{ always() }}
-    runs-on: blacksmith-4vcpu-ubuntu-2404
+    runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
       - name: Require every job to pass or skip

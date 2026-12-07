@@ -4,20 +4,21 @@ import { mkdtemp, readFile, rm, stat } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { settleStagedTraces, type AgentCacheContext, type ClaimedKey } from '../../src/cache/context.ts';
-import { instructionDigest, paramsDigest } from '../../src/cache/identity.ts';
-import { StoredRecordings } from '../../src/cache/rekeyed.ts';
-import { FileCacheStore, MAX_CACHE_WIRE_BYTES } from '../../src/cache/store.ts';
-import { buildTraceEntry, type ActionTrace, type DerivedReason, type TraceEntry } from '../../src/cache/trace.ts';
-import { failedStepOutcome, recordedVerdictOf, StepTraceSession, type StepCacheHost, type StepCacheOptions } from '../../src/agent/step-cache.ts';
-import { AgentError } from '../../src/agent/error.ts';
-import type { ExecutorActions } from '../../src/agent/executor.ts';
-import type { SettleMode } from '../../src/agent/settle-policy.ts';
-import type { RedactedNode } from '../../src/agent/observation.ts';
-import type { SemanticNode } from '../../src/engine/surface.ts';
+import { settleStagedTraces, type AgentCacheContext, type ClaimedKey } from '@e2e-dev/core/lib/cache/context';
+import { instructionDigest, paramsDigest } from '@e2e-dev/core/lib/cache/identity';
+import { recordedProvenance } from '@e2e-dev/core/lib/cache/recorder';
+import { StoredRecordings } from '@e2e-dev/core/lib/cache/rekeyed';
+import { FileCacheStore, MAX_CACHE_WIRE_BYTES } from '@e2e-dev/core/lib/cache/store';
+import { buildTraceEntry, MAX_TRACE_DESCRIPTOR_CHARS, type ActionTrace, type DerivedReason, type TraceEntry } from '@e2e-dev/core/lib/cache/trace';
+import { failedStepOutcome, recordedVerdictOf, StepTraceSession, type StepCacheHost, type StepCacheOptions } from '@e2e-dev/core/lib/agent/step-cache';
+import { AgentError } from '@e2e-dev/core/lib/agent/error';
+import type { ExecutorActions } from '@e2e-dev/core/lib/agent/executor';
+import type { SettleMode } from '@e2e-dev/core/lib/agent/settle-policy';
+import type { RedactedNode } from '@e2e-dev/core/lib/agent/observation';
+import type { SemanticNode } from '@e2e-dev/core/lib/engine/surface';
 import { redacted, redactedNodes } from '../helpers/redacted.ts';
-import type { JsonValue } from '../../src/types.ts';
-import { SecretLedger } from '../../src/internal/redact.ts';
+import type { JsonValue } from '@e2e-dev/core/lib/types';
+import { SecretLedger } from '@e2e-dev/core/lib/internal/redact';
 
 const savedMarker: SemanticNode = {
   ref: { id: 'm1', revision: 'r1' },
@@ -187,7 +188,7 @@ describe('failedStepOutcome', () => {
     for (const code of ['CANCELLED', 'MODEL_PROVIDER_FAILED', 'MODEL_UNAVAILABLE'] as const) {
       expect(failedStepOutcome(new AgentError(code, 'x'))).toBe('no-verdict');
     }
-    for (const code of ['ASSERTION_FAILED', 'STEP_TIMEOUT', 'MODEL_OUTPUT_INVALID', 'CONTEXT_OVERFLOW', 'APP_UNREACHABLE'] as const) {
+    for (const code of ['ASSERTION_FAILED', 'STEP_TIMEOUT', 'MODEL_OUTPUT_INVALID', 'CONTEXT_OVERFLOW', 'APP_UNREACHABLE', 'MODEL_REFUSED'] as const) {
       expect(failedStepOutcome(new AgentError(code, 'x'))).toBe('failed');
     }
     expect(failedStepOutcome(new Error('MODEL_PROVIDER_FAILED'))).toBe('failed');
@@ -499,7 +500,48 @@ describe('StepTraceSession', () => {
       replayedActions: 1,
       totalActions: 1,
       entry: 'a'.repeat(64),
-      detail: 'every recorded action ran, but the recorded end state did not show on /customers: expected status "Marker" text="saved"',
+      detail: 'every recorded action ran, but the recorded end state did not show on /customers: missing status "Marker" text="saved"',
+    });
+  });
+
+  it('names the anchors that did not hold on an end-mismatch, not the first ones recorded', async () => {
+    const announcer = { role: 'alert', name: 'Acme Notes' };
+    const declined: SemanticNode = { ref: { id: 'd1', revision: 'r1' }, role: 'alert', name: 'Card declined' };
+    const quiet = makeSession(entryContext({ endPath: '/customers', endAnchors: [announcer, savedAnchor] }), makeHost(['/pricing', '/customers'], [[], [savedMarker]]));
+    expect(await quiet.begin()).toBeUndefined();
+    expect(quiet.cacheInfo).toMatchObject({
+      reason: 'end-mismatch',
+      detail: 'every recorded action ran, but the recorded end state did not show on /customers: missing alert "Acme Notes"',
+    });
+    const raised = makeSession(entryContext({ endPath: '/customers', endAnchors: [savedAnchor] }), makeHost(['/pricing', '/customers'], [[], [savedMarker, declined]]));
+    expect(await raised.begin()).toBeUndefined();
+    expect(raised.cacheInfo).toMatchObject({
+      reason: 'end-mismatch',
+      detail: 'every recorded action ran, but the recorded end state did not show on /customers: unrecorded alert "Card declined"',
+    });
+    const links = ['Alpha', 'Beta', 'Gamma'].map((name) => ({ role: 'link', name }));
+    const kept = makeSession(entryContext({ endPath: '/customers', endAnchors: links, goneAnchors: [savedAnchor] }), makeHost(['/pricing', '/customers'], [[], [savedMarker]]));
+    expect(await kept.begin()).toBeUndefined();
+    expect(kept.cacheInfo).toMatchObject({
+      detail: 'every recorded action ran, but the recorded end state did not show on /customers: missing link "Alpha" and link "Beta" (+1 more), still showing status "Marker" text="saved"',
+    });
+  });
+
+  it('says the outcome already showed when the replay cannot have produced it, rather than that it did not show', async () => {
+    const session = makeSession(entryContext({ endPath: '/customers', endAnchors: [savedAnchor] }), makeHost(['/customers', '/customers'], [[savedMarker]]));
+    expect(await session.begin()).toBeUndefined();
+    expect(session.cacheInfo).toMatchObject({
+      reason: 'end-mismatch',
+      detail: 'every recorded action ran, but the recorded outcome already showed on /customers before the replay acted there, so nothing proves the replay produced it',
+    });
+  });
+
+  it('does not say the outcome already showed when the recording has no delta to show', async () => {
+    const session = makeSession(entryContext({ endPath: '/customers' }), makeHost(['/customers', '/customers'], [[savedMarker]]));
+    expect(await session.begin()).toBeUndefined();
+    expect(session.cacheInfo).toMatchObject({
+      reason: 'end-mismatch',
+      detail: 'every recorded action ran, but the recorded end state did not show on /customers',
     });
   });
 
@@ -633,6 +675,39 @@ describe('StepTraceSession', () => {
     expect(deleted).toEqual(['a'.repeat(64)]);
   });
 
+  it('evicts when the repair after an end-mismatch is a scroll folded into the replayed one', async () => {
+    const deleted: string[] = [];
+    const context = entryContext({
+      actions: [{ name: 'scroll', summary: 'scroll down', direction: 'down' }],
+      startPath: '/customers',
+      endPath: '/customers',
+      endAnchors: [savedAnchor],
+    });
+    context.store.delete = async (keyHash) => {
+      deleted.push(keyHash);
+    };
+    let session: StepTraceSession | undefined;
+    // The marker shows only once the executor scrolled further than the replay did.
+    let repaired = false;
+    const host: StepCacheHost = {
+      ...makeHost([]),
+      observe: async () => ({ kind: 'semantic', nodes: nodeMap(repaired ? [savedMarker] : []), viewport: { width: 1280, height: 720 }, path: '/customers' }),
+      actions: {
+        scroll: async (direction: 'down') => session?.record({ name: 'scroll', direction }),
+      } as unknown as ExecutorActions,
+    };
+    session = makeSession(context, host);
+    await session.begin();
+    expect(session.replayedPrefix?.stopReason).toBe('end-mismatch');
+    // The executor scrolls on the same way: the recording folds it into the
+    // replayed scroll, so the action count stays flat, but the executor acted.
+    session.record({ name: 'scroll', direction: 'down' });
+    repaired = true;
+    await session.conclude('passed', 'saved after scrolling further');
+    expect(context.staged.filter((entry) => entry.kind !== 'decided')).toHaveLength(0);
+    expect(deleted).toEqual(['a'.repeat(64)]);
+  });
+
   it('evicts a consumed entry when the step then fails, and never when nothing judged the app', async () => {
     for (const [outcome, expected] of [
       ['failed', ['a'.repeat(64)]],
@@ -650,6 +725,18 @@ describe('StepTraceSession', () => {
       expect(deleted).toEqual(expected);
       expect(context.staged.filter((entry) => entry.kind !== 'decided')).toHaveLength(0);
     }
+  });
+
+  it('does not stage an eviction outcome when deleting a consumed entry rejects', async () => {
+    const context = entryContext({ endPath: '/customers', endAnchors: [savedAnchor] });
+    context.store.delete = async () => { throw new Error('store unavailable'); };
+    const session = makeSession(context, makeHost(['/pricing', '/customers']));
+    await session.begin();
+    expect(session.replayedPrefix?.stopReason).toBe('end-mismatch');
+    await expect(session.conclude('failed', undefined)).resolves.toBeUndefined();
+    expect(context.staged).toEqual([]);
+    const writes = await settleStagedTraces(context, { lastVerifiedStepIndex: -1, implicatesUnconfirmed: true });
+    expect(writes.size).toBe(0);
   });
 
   it('evicts nothing on failure when no replay was consumed', async () => {
@@ -1077,6 +1164,32 @@ describe('destination path settling', () => {
     expect(verdict?.summary).toContain('zero-turn');
   });
 
+  it('keeps looking past the backoff for a destination that commits late, up to the path timeout', async () => {
+    vi.useFakeTimers();
+    vi.setTimerTickMode('nextTimerAsync');
+    const startedMs = Date.now();
+    // The destination commits 8 s after the step starts: after the backoff's last listed delay, inside its 15 s bound.
+    const late = (arrivesMs: number): StepCacheHost => ({
+      ...makeHost([]),
+      observe: async () => ({
+        kind: 'semantic',
+        nodes: nodeMap([]),
+        viewport: { width: 1280, height: 720 },
+        path: Date.now() - startedMs < arrivesMs ? '/pricing' : '/customers',
+      }),
+      remainingMs: () => 60_000,
+    });
+    const verdict = await makeSession(entryContext({ endPath: '/customers' }), late(8_000)).begin();
+    expect(verdict?.status).toBe('passed');
+
+    const neverMs = Date.now();
+    const session = makeSession(entryContext({ endPath: '/customers' }), late(Number.POSITIVE_INFINITY));
+    expect(await session.begin()).toBeUndefined();
+    expect(session.replayedPrefix?.stopReason).toBe('end-mismatch');
+    expect(Date.now() - neverMs).toBeGreaterThan(12_000);
+    expect(Date.now() - neverMs).toBeLessThanOrEqual(15_000);
+  });
+
   it('still hands off when the destination never arrives within the budget', async () => {
     const context = entryContext({ endPath: '/customers' });
     const host = { ...makeHost(['/pricing', '/pricing', '/pricing', '/pricing']), remainingMs: () => 250 };
@@ -1120,14 +1233,14 @@ describe('settleStagedTraces and a re-recorded flow', () => {
       await settleStagedTraces(current, { lastVerifiedStepIndex: 1, implicatesUnconfirmed: true });
     };
 
-    await flush(trace('saved the record', 10_100, 1));
+    await flush({ ...trace('saved the record', 10_100, 1), recordedBy: { provider: 'test', model: 'A' } });
     const written = await snapshot();
     expect(JSON.parse(written.bytes).payload.summary).toBe('saved the record');
 
     // A live run of the same flow words its summary differently and measures
     // another end wait; the file is what a replay reads, and nothing it reads changed.
     await new Promise((resolve) => setTimeout(resolve, 20));
-    await flush(trace('the record reads saved now', 10_137, 1));
+    await flush({ ...trace('the record reads saved now', 10_137, 1), recordedBy: { provider: 'test', model: 'B' } });
     expect(await snapshot()).toEqual(written);
 
     // One more tap is a different flow, and the entry follows it.
@@ -1203,13 +1316,13 @@ describe('settleStagedTraces and a re-recorded flow', () => {
 
 describe('cache.strict', () => {
   // A strict context is read-only whatever the configured mode (`createAgentCacheContext`).
-  const strict = (context: AgentCacheContext): AgentCacheContext => ({ ...context, mode: 'read-only', strict: { advice: 're-record it' } });
+  const strict = (context: AgentCacheContext): AgentCacheContext => ({ ...context, mode: 'read-only', strict: { advice: 're-record it', recordAdvice: 'record it' } });
 
   it('fails a step whose recording diverged instead of handing it off, and keeps the cache detail', async () => {
     const context = strict(entryContext({ endPath: '/customers', endAnchors: [savedAnchor] }));
     const session = makeSession(context, makeHost(['/pricing', '/customers']));
     await expect(session.begin()).rejects.toMatchObject({ code: 'REPLAY_STALE', category: 'configuration' });
-    expect(session.cacheInfo).toMatchObject({ mode: 'agent-concluded', reason: 'end-mismatch' });
+    expect(session.cacheInfo).toMatchObject({ mode: 'missed', reason: 'end-mismatch', replayedActions: 1 });
   });
 
   it('fails an entry it cannot read and a recording made on another screen', async () => {
@@ -1221,14 +1334,38 @@ describe('cache.strict', () => {
     expect(elsewhere.cacheInfo).toMatchObject({ mode: 'missed', reason: 'wrong-context' });
   });
 
-  it('still runs live a step with no recording and a recording too long to replay', async () => {
-    await expect(makeSession(strict(fakeContext(async () => ({ status: 'miss' }))), makeHost(['/'])).begin()).resolves.toBeUndefined();
+  it('fails a step with no recording, saying how to record it', async () => {
+    const session = makeSession(strict(fakeContext(async () => ({ status: 'miss' }))), makeHost(['/']));
+    const failure = session.begin();
+    await expect(failure).rejects.toMatchObject({ code: 'REPLAY_MISSING', category: 'configuration' });
+    await expect(failure).rejects.toThrow('this step has no recording, and cache.strict hands no step to the agent; record it');
+    expect(session.cacheInfo).toMatchObject({ mode: 'missed', reason: 'no-entry' });
+  });
+
+  it('fails a recording that never replays whole, saying to rewrite the step rather than record it again', async () => {
     const tapUpgrade = { name: 'tap', summary: 'tap button "Upgrade"', target: { role: 'button', name: 'Upgrade' } } as const;
     const truncated = makeSession(
       strict(entryContext({ actions: Array.from({ length: 50 }, () => tapUpgrade), startPath: '/pricing', truncated: true })),
       makeHost(['/pricing']),
     );
-    await expect(truncated.begin()).resolves.toBeUndefined();
+    const cut = truncated.begin();
+    await expect(cut).rejects.toMatchObject({ code: 'REPLAY_MISSING' });
+    await expect(cut).rejects.toThrow('split the step into smaller goals');
+    await expect(cut).rejects.not.toThrow('record it');
+
+    const gap = makeSession(strict(entryContext({ actions: [{ name: 'tool', summary: 'call create_invoice' }], startPath: '/pricing' })), makeHost(['/pricing']));
+    const stopped = gap.begin();
+    await expect(stopped).rejects.toMatchObject({ code: 'REPLAY_MISSING' });
+    await expect(stopped).rejects.toThrow('reaches an action that never replays (gap)');
+    await expect(stopped).rejects.not.toThrow('record it');
+  });
+
+  it('reports a replay that stopped partway as missed, with how far it got, since no agent took over', async () => {
+    const open = { name: 'navigate', summary: 'navigate to "/customers"', url: '/customers' } as const;
+    const context = strict(entryContext({ startPath: '/pricing', actions: [open, { name: 'tool', summary: 'call create_invoice' }] }));
+    const session = makeSession(context, makeHost(['/pricing', '/customers']));
+    await expect(session.begin()).rejects.toMatchObject({ code: 'REPLAY_MISSING' });
+    expect(session.cacheInfo).toMatchObject({ mode: 'missed', reason: 'gap', replayedActions: 1, totalActions: 2 });
   });
 
   it('keeps the stale entry it failed on, so the next strict run fails on it too', async () => {
@@ -1241,10 +1378,12 @@ describe('cache.strict', () => {
     expect(deleted).toEqual([]);
   });
 
-  it('runs live when the store read rejects, since nothing says a recording exists', async () => {
+  it('names the store, not the recording, when the store read rejects', async () => {
     const session = makeSession(strict(fakeContext(async () => { throw new Error('redis is down'); })), makeHost(['/']));
-    await expect(session.begin()).resolves.toBeUndefined();
-    expect(session.cacheInfo).toMatchObject({ mode: 'missed', reason: 'invalid-entry' });
+    const failure = session.begin();
+    await expect(failure).rejects.toMatchObject({ code: 'REPLAY_MISSING' });
+    await expect(failure).rejects.toThrow('the cache store could not be read, and cache.strict hands no step to the agent; restore access to the store, then rerun');
+    await expect(failure).rejects.not.toThrow('record it');
   });
 
   it('replays a recording that still holds as it always does', async () => {
@@ -1274,7 +1413,7 @@ describe('cache.strict and a step whose key changed under its recording', () => 
       mode: 'read-only',
       store,
       replayEligible: true,
-      strict: strict ? { advice: 're-record it', recordings: new StoredRecordings(store) } : false,
+      strict: strict ? { advice: 're-record it', recordAdvice: 'record it', recordings: new StoredRecordings(store) } : false,
       claimKey: () => claimedKey(OWN_KEY),
       staged: [],
     };
@@ -1289,10 +1428,25 @@ describe('cache.strict and a step whose key changed under its recording', () => 
     expect(session.cacheInfo).toMatchObject({ mode: 'missed', reason: 'no-entry' });
   });
 
-  it('runs live against an entry recorded before the occurrence fields were, which could be another call of the instruction', async () => {
+  it('lists the store again on the next miss after a listing fails', async () => {
+    const context = await rekeyedContext(recordedPayload(exampleStep));
+    const keyHashes = vi
+      .spyOn(FileCacheStore.prototype, 'keyHashes')
+      .mockRejectedValueOnce(Object.assign(new Error('too many open files'), { code: 'EMFILE' }));
+    try {
+      // Unlisted, the store cannot say the step was never recorded: the failure names the store, not a recording to make.
+      await expect(makeSession(context, makeHost(['/'])).begin()).rejects.toMatchObject({ code: 'REPLAY_MISSING', message: expect.stringContaining('the cache store could not be read') });
+      await expect(makeSession(context, makeHost(['/'])).begin()).rejects.toMatchObject({ code: 'REPLAY_STALE' });
+      expect(keyHashes).toHaveBeenCalledTimes(2);
+    } finally {
+      keyHashes.mockRestore();
+    }
+  });
+
+  it('reads as missing an entry recorded before the occurrence fields were, which could be another call of the instruction', async () => {
     const { testId, targetId, instructionDigest: digest } = exampleStep;
     const session = makeSession(await rekeyedContext(recordedPayload({ testId, targetId, instructionDigest: digest })), makeHost(['/']));
-    await expect(session.begin()).resolves.toBeUndefined();
+    await expect(session.begin()).rejects.toMatchObject({ code: 'REPLAY_MISSING' });
   });
 
   it('runs the step live without cache.strict', async () => {
@@ -1301,7 +1455,7 @@ describe('cache.strict and a step whose key changed under its recording', () => 
     expect(session.cacheInfo).toMatchObject({ mode: 'missed', reason: 'no-entry' });
   });
 
-  it('runs live a step the store holds no recording of: another instruction, params, occurrence, agent, test, or target', async () => {
+  it('reads as missing a step the store holds no recording of: another instruction, params, occurrence, agent, test, or target', async () => {
     for (const recordedFor of [
       { ...exampleStep, instructionDigest: instructionDigest('open the billing page') },
       { ...exampleStep, paramsDigest: paramsDigest({ plan: 'pro' }) },
@@ -1311,15 +1465,66 @@ describe('cache.strict and a step whose key changed under its recording', () => 
       { ...exampleStep, targetId: 'web-b' },
     ]) {
       const session = makeSession(await rekeyedContext(recordedPayload(recordedFor)), makeHost(['/']));
-      await expect(session.begin(), JSON.stringify(recordedFor)).resolves.toBeUndefined();
+      await expect(session.begin(), JSON.stringify(recordedFor)).rejects.toMatchObject({ code: 'REPLAY_MISSING' });
     }
   });
 
-  it('runs live when the only recording is truncated or records no step', async () => {
+  describe.each(['testId', 'targetId', 'agent'] as const)('when the %s is longer than an entry keeps', (field) => {
+    const long = 'checkout for a signed in customer with a saved card '.repeat(6);
+    const stepWith = (value: string) => ({ ...exampleStep, [field]: value });
+    const sessionFor = (context: AgentCacheContext, step: typeof exampleStep) =>
+      makeSession({ ...context, claimKey: () => ({ keyHash: OWN_KEY, context: exampleContext, step }) }, makeHost(['/']));
+
+    it('reads as missing when only another step that starts the same way was recorded', async () => {
+      const context = await rekeyedContext(recordedPayload(recordedProvenance(stepWith(`${long} first`), (text) => text)));
+      const session = sessionFor(context, stepWith(`${long} second`));
+      await expect(session.begin()).rejects.toMatchObject({ code: 'REPLAY_MISSING' });
+      expect(session.cacheInfo).toMatchObject({ mode: 'missed', reason: 'no-entry' });
+    });
+
+    it('fails with REPLAY_STALE when its own recording sits under another key', async () => {
+      const step = stepWith(`${long} first`);
+      const stored = recordedProvenance(step, (text) => text);
+      expect(stored[field]).toHaveLength(MAX_TRACE_DESCRIPTOR_CHARS);
+      const session = sessionFor(await rekeyedContext(recordedPayload(stored)), step);
+      await expect(session.begin()).rejects.toMatchObject({ code: 'REPLAY_STALE' });
+    });
+
+    it('reads as missing against an entry that cut it before entries kept an identity digest', async () => {
+      const step = stepWith(`${long} first`);
+      const { identityDigest: _digest, ...legacy } = recordedProvenance(step, (text) => text);
+      await expect(sessionFor(await rekeyedContext(recordedPayload(legacy)), step).begin()).rejects.toMatchObject({ code: 'REPLAY_MISSING' });
+    });
+
+    it('reads as missing when its whole name equals the cut name of another step, stored without an identity digest', async () => {
+      const { identityDigest: _digest, ...legacy } = recordedProvenance(stepWith(`${long} first`), (text) => text);
+      const step = stepWith(legacy[field]!);
+      await expect(sessionFor(await rekeyedContext(recordedPayload(legacy)), step).begin()).rejects.toMatchObject({ code: 'REPLAY_MISSING' });
+    });
+
+    it('fails with REPLAY_STALE when its whole name ends like a cut and its own recording sits under another key', async () => {
+      for (const length of [MAX_TRACE_DESCRIPTOR_CHARS - 1, MAX_TRACE_DESCRIPTOR_CHARS]) {
+        const step = stepWith(`${'x'.repeat(length - 1)}…`);
+        const stored = recordedProvenance(step, (text) => text);
+        expect(stored.identityDigest, String(length)).toMatch(/^[a-f0-9]{64}$/u);
+        const session = sessionFor(await rekeyedContext(recordedPayload(stored)), step);
+        await expect(session.begin(), String(length)).rejects.toMatchObject({ code: 'REPLAY_STALE' });
+      }
+    });
+
+    it(`fails with REPLAY_STALE at exactly ${MAX_TRACE_DESCRIPTOR_CHARS} characters, which an entry keeps whole`, async () => {
+      const step = stepWith('x'.repeat(MAX_TRACE_DESCRIPTOR_CHARS));
+      const stored = recordedProvenance(step, (text) => text);
+      expect(stored).toEqual(step);
+      await expect(sessionFor(await rekeyedContext(recordedPayload(stored)), step).begin()).rejects.toMatchObject({ code: 'REPLAY_STALE' });
+    });
+  });
+
+  it('reads as missing when the only recording is truncated or records no step', async () => {
     const tapUpgrade = { name: 'tap', summary: 'tap button "Upgrade"', target: { role: 'button', name: 'Upgrade' } } as const;
     const truncated = recordedPayload(exampleStep, { actions: Array.from({ length: 50 }, () => tapUpgrade), truncated: true });
     for (const payload of [truncated, recordedPayload(undefined)]) {
-      await expect(makeSession(await rekeyedContext(payload), makeHost(['/'])).begin()).resolves.toBeUndefined();
+      await expect(makeSession(await rekeyedContext(payload), makeHost(['/'])).begin()).rejects.toMatchObject({ code: 'REPLAY_MISSING' });
     }
   });
 

@@ -1,6 +1,6 @@
 ---
 name: authoring-docs
-description: Use when writing, editing, rewriting, or shortening a guide page on the docs site (docs/**/*.mdx outside docs/reference/), including cleanup passes on legacy pages and requests to make a page shorter.
+description: Use when writing, editing, rewriting, or shortening any page on the docs site (docs/**/*.mdx), including cleanup passes on legacy pages, requests to make a page shorter, a page or entry under docs/reference/ (which has its own Next.js-style shape), the docs page of a new integration, CI service, or migration guide (which needs the vendor's logo), and any docs change for an API or behavior that isn't released yet (which needs the version that ships it).
 metadata:
   internal: true
 ---
@@ -11,7 +11,7 @@ Readers skim. They read the headings, the first sentence of each section,
 the code blocks, and the tables, then leave. Write for that reader. Show the
 fast path first and fold everything else.
 
-Model pages: `docs/bug-bash.mdx` and `docs/quickstart.mdx`. When in doubt,
+Model pages: `docs/explore.mdx` and `docs/quickstart.mdx`. When in doubt,
 copy their shape.
 
 ## IMPORTANT: shorten every page
@@ -20,6 +20,11 @@ copy their shape.
 commit. Don't skip it for a new page or a small edit.** A first draft is
 always too long, and an edit that adds one paragraph often repeats a fact
 the page already has.
+
+On a reference page (`docs/reference/`) the pass is narrower: merge a fact
+said twice and keep each summary table to its minimum
+([Summary tables](#summary-tables)), but cut no fact. A reference page is a
+lookup, so it stays complete.
 
 When the PR is about something other than docs, such as a flag rename that
 updates three pages, apply the cuts to the sections the change touches.
@@ -52,13 +57,13 @@ of three kinds, and work them in this order.
 
    Keep a guarantee the reader would otherwise doubt, even when it reads
    like "works as it does locally". Check whether another page says it can
-   fail. `browser.mdx` says a provider without `downloads` fails, so a
+   fail. `reference/web.mdx` says a provider without `downloads` fails, so a
    provider page keeps the line that downloads work.
 2. **Merge what's said twice.** Each fact has one place.
    - A lede paragraph that previews a section becomes a link to it.
    - A "Before you start" whose items fit in two short sentences becomes a
      `Note` in the first task. Keep the section when its items need
-     bullets, as in `docs/bug-bash.mdx`.
+     bullets, as in `docs/explore.mdx`.
    - A section that explains one option moves under the config that sets
      it.
    - A list and a table that describe the same fields become one table,
@@ -100,12 +105,88 @@ Shortening adds claims. Check each new sentence:
 
 - Guides: every `docs/**/*.mdx` page except `docs/reference/`. That
   includes `docs/ci/`, `docs/integrations/`, and `docs/migrate/`.
-- Not reference pages. They are lookup tables and keep their own shape.
+- Reference pages (`docs/reference/`) have their own shape: follow
+  [Reference pages](#reference-pages), not the guide skeleton. The tone
+  rules apply to both.
 - Not `skills/e2e/`. Agents read it start to finish, and the interactive
   components don't render there.
 - `unslop` still applies to every sentence. This skill adds structure and
-  tone on top. Where they disagree, this skill wins on docs pages: keep the
-  STE sentence and paragraph limits, and write no first person.
+  the guide-vs-reference boundary on top. Keep prose plain, human, and
+  concrete.
+
+## Guides vs. reference
+
+Keep user guides and API reference pages cleanly separated:
+
+- **Guides (every page outside `docs/reference/`)** teach a developer how to
+  get something done and what behavior to expect. Don't bury readers in
+  internal algorithms, byte caps, heuristic details, or `UPPER_SNAKE` error
+  code lists. For accurate, non-duplicated facts, either move them to the
+  matching `docs/reference/` page in the same PR and link there, or fold
+  them into an `Accordion` when no reference page exists (or until a move
+  lands). Delete only obsolete claims, repetition, and implementation steps
+  users never act on. Diagnostic lookup tables (such as `step.cache.write`
+  in `docs/cache.mdx`) stay where readers look them up.
+- **Reference (`docs/reference/`)** is the complete lookup: exact option
+  types, defaults, limits, error codes, edge cases, and report fields live
+  here.
+
+Guides and deep dives are the same kind of page. A walkthrough of one task
+(`docs/page-object-model.mdx`) and an explainer of how something works
+(`docs/security.mdx`, `docs/self-healing.mdx`) both go in the one "Guides"
+group in `docs/docs.json`. Don't add a separate "Deep dive" group.
+
+**Keep the sidebar flat.** A page goes into one of its tab's groups in
+`docs/docs.json`, or straight into a tab that lists pages without groups
+(Examples), never into a group nested inside another group. Each level
+hides pages behind one more click and makes the sidebar harder to scan.
+When a group grows long, merge pages or move some into a group they fit
+better; don't add a sub-group.
+
+## Unreleased APIs
+
+**Mark every API you document before it's on npm with the version that
+ships it.** The site builds from `main`, so a page shows an API the moment
+it merges. A reader on the latest release can't tell it's missing from
+their version unless the page says so.
+
+```mdx
+#### `targets`
+
+Available from `e2e` 0.27.0.
+
+Names of the config's targets the test runs on.
+```
+
+- **It's unreleased while its changeset is pending** in `.changeset/`.
+  Each package's `CHANGELOG.md`, which the GitHub releases show, lists what
+  has shipped.
+- **Name the exact next version.** `pnpm changeset status --verbose` prints
+  the version each package moves to. On `0.x` a pending `minor` (a breaking
+  change or a release the maintainer calls) makes the next release `0.27.0`,
+  not `0.26.2`. Always write `major.minor.patch`.
+- **Name the package that ships it**, in backticks. Write `e2e` for anything
+  in the runner or `@e2e-dev/core`, since the two share one version, except
+  on a page for `@e2e-dev/core` without `e2e` (`docs/core.mdx`), which names
+  `@e2e-dev/core`. An engine or integration option names its own package
+  (`@e2e-dev/web` 0.17.3). When an API needs both, name both.
+- **Put it where the reader meets the API.** A reference entry gets
+  "Available from `<package>` <version>." as its own line under the heading.
+  A table row, such as an error code or a tool, ends its cell with it. A
+  guide or migration page says it in the sentence that introduces the API.
+  Leave summary tables alone; the entry carries it.
+- **A changed behavior gets the version and what came before**:
+  "`REPLAY_MISSING` is available from `e2e` 0.27.0: earlier releases run a
+  step with no replayable recording live." A removal needs no marker.
+- **Leave the marker after the release.** It stays true, and readers on
+  older versions still need it. Don't write "not released yet" or "coming
+  soon", which go stale.
+
+`scripts/check-docs-versions.ts` (in `pnpm docs:check`) fails on a version
+that neither the package's `CHANGELOG.md` nor its `package.json` lists and
+the pending changesets won't release. When a
+new changeset moves the next release, say a pending `patch` becomes a
+`minor`, update every marker that names the old version.
 
 ## Page skeleton
 
@@ -113,7 +194,6 @@ Shortening adds claims. Check each new sentence:
 ---
 title: <noun the reader searches for>
 description: <one sentence: what the reader can do after this page>
-icon: <font awesome name, or /images/icons/<brand>.svg (see Page icons)>
 ---
 
 <lede: 2-4 sentences. What it is, what it does.>
@@ -156,36 +236,29 @@ icon: <font awesome name, or /images/icons/<brand>.svg (see Page icons)>
 - **Link to depth instead of repeating it**: "To read the full procedure,
   run `npx e2e guide bug-bash`." or "See [Starting your app](/web#starting-your-app)."
 
-## Page icons
+## Vendor logos
 
-The `icon` in the frontmatter shows in the sidebar beside the page title.
-Use a Font Awesome name. Use a file only for a brand mark, such as a
-vendor's logo on an integration page.
+The sidebar shows an icon on each group (`icon` on the group in
+`docs/docs.json`), never on a page. Don't set `icon:` in a page's frontmatter;
+`pnpm docs:check` fails on one.
 
-Mintlify fills Font Awesome icons with one grey. A file loads as an `<img>`
-in its own colors. `docs/style.css` turns a file grey only when it is under
-`docs/images/icons/`. It makes every opaque pixel a grey silhouette, so the
-file must be a silhouette too:
+**A vendor page gets the vendor's logo on its cards.** A vendor page is
+every page under `docs/integrations/`, `docs/ci/`, and `docs/migrate/`
+except an `index.mdx`. Never use a Font Awesome icon for it, not even as a
+placeholder:
 
-- **Location**: `docs/images/icons/<brand>.svg`. A file anywhere else keeps
-  its colors and stands out in the sidebar.
-- **Color**: black marks on a transparent background. Don't use a filled
-  tile, a white background, or brand colors. They turn into a solid grey
-  square.
-- **Format**: SVG. If the vendor has only a raster logo, use a transparent
-  PNG.
-- **Shape**: crop the file to the mark, with no padding. Padding makes the
-  mark smaller than the icons beside it.
-- **Weight**: the icon shows at 16 px. Hairline strokes look faint at that
-  size. Thicken them until the mark is as heavy as the icons beside it.
+- Put the logo at `docs/images/integrations/<brand>.svg`, in brand colors.
+  Use it on every `<Card>` that links to the page.
+- Every vendor page also gets a card on its section's overview:
+  `docs/integrations/index.mdx`, `docs/ci.mdx`, or `docs/migrate/index.mdx`.
+- A near-black mark needs a `filter: invert(1)` rule for dark mode in the
+  site's styles, like Expo's and TestMu AI's. Say so in the PR.
 
-Card logos in `docs/images/integrations/` are a different set. They keep
-their brand colors, and some sit on a filled tile. Don't use one as a page
-icon. Make a silhouette copy in `docs/images/icons/`.
-
-Preview a new icon in the sidebar in light and dark mode, on its own page
-and on another page. In all four views it must match its neighbors in
-color, size, and weight.
+Take the logo from the vendor's own site or press kit, usually the favicon
+SVG for the mark. If you can't get a logo, stop and ask the user. Don't
+ship the page without one. `scripts/check-docs-logos.ts` (in
+`pnpm docs:check`) fails on a card without a logo or a vendor page with no
+overview card.
 
 ## Copy agent prompt
 
@@ -201,7 +274,7 @@ page and `../snippets/` for a page in `docs/ci/`, `docs/integrations/`, or
 ```mdx
 import { SetupPrompt } from './snippets/setup-prompt-card.jsx';
 
-export const setupPrompt = `<task>. Docs: \`https://e2e.tester.army/docs/<page>.md\`
+export const setupPrompt = `<task>. Docs: \`https://e2e.com/docs/<page>.md\`
 
 1. <one step, imperative>
 2. ...`;
@@ -245,30 +318,39 @@ Rules:
   `ShowMore`.
 - Don't nest tabs in tabs. An `Accordion` inside a `Tab` is fine.
 - Give a `ShowMore` a unique `id`.
+- Indent a bullet list inside an indented component at least as far as
+  the component's tags, as the `<Tab>` blocks in `docs/mobile.mdx` do. A
+  closing tag indented as far as the text after a `- ` marker joins the
+  last list item, even across a blank line, so the component never closes
+  and the page doesn't compile as MDX. `pnpm docs:check` fails on it.
 - About one screen of visible content between two headings. If more,
   fold it, cut it, or split the section.
 
-## Tone: 80% ASD-STE100
+## Tone: plain developer English
 
-Follow Simplified Technical English for sentences and words. Relax it where
-it would make the docs sound robotic.
+Write the way a helpful senior engineer explains something to a teammate:
+clear, direct, and natural. Avoid both marketing fluff and robotic
+spec-manual prose.
 
-Keep:
+Do:
 
-- **Short sentences.** Procedure: 20 words or fewer. Description: 25 words
-  or fewer.
-- **One instruction per sentence.** "Start the app. Then run the test."
-  Not "Start the app and then run the test, making sure that...".
-- **Imperative for procedures**: "Install the skill." Not "You will want to
-  install the skill."
-- **Active voice, present tense**: "e2e downloads a browser." Not "A browser
-  will be downloaded."
-- **Condition or warning first, then the instruction**: "When `CI` is set,
-  e2e ignores `reuseExisting`. Use port `0`."
-- **Short paragraphs**: 1-3 sentences.
-- **One term for one concept** across the site. A step is a step, a run is
-  a run. Don't rotate synonyms for variety.
-- **Simple words**:
+- **Write naturally.** Use contractions (`don't`, `it's`, `doesn't`,
+  `you'll`) and natural phrasing (`once`, not `one time`; `otherwise`, not
+  `Else`; `doesn't call a model`, not `makes no model calls`).
+- **Keep `"that"` when dropping it makes a reader backtrack.** Write "the
+  tests that a filter skipped" instead of "the tests a filter left out".
+- **Vary sentence length.** Keep procedures crisp (one step per sentence),
+  but let explanatory sentences breathe so paragraphs don't read like a
+  staccato list of 10-word stubs.
+- **Use active voice and present tense**: "e2e downloads a browser", not "A
+  browser will be downloaded." Say `e2e` instead of `the runner` in guides
+  unless the distinction matters.
+- **Put the condition first**: "In CI, e2e ignores `reuseExisting`. Use port
+  `0` instead."
+- **Keep paragraphs short** (1-3 sentences) and put the main point first.
+- **Stay consistent on terminology.** A step is a step, a run is a run.
+  Don't rotate synonyms for variety.
+- **Prefer plain words**:
 
   | Write | Not |
   | --- | --- |
@@ -276,24 +358,29 @@ Keep:
   | make sure | ensure |
   | start, stop | initiate, terminate |
   | show | display |
-  | examine, check | inspect, verify (for the reader's action) |
+  | check | inspect, verify (for a reader's action) |
   | about | approximately |
-  | one time | once (as a count) |
+  | once | one time |
+  | otherwise | else (in prose) |
   | to | in order to |
   | if, when | in the event that |
   | (cut) | simply, just, easily, seamlessly, powerful, load-bearing |
 
-Relax:
+Avoid:
 
-- Contractions are fine: "don't", "it's", "you'll".
-- Product and API names stay as they are: `agent.act`, replay cache,
-  fixture, target, engine.
-- "You" is fine for descriptions. Procedures still use the imperative.
-- Page titles can use the term people search for, `-ing` forms included:
-  "Signing in", "Debugging".
-- "Can" for capability is fine: "The agent can start one subagent for each
-  area."
-- When an STE phrasing reads worse than the plain one, use the plain one.
+- **Implementation leaks in guides.** Don't dump internal algorithms,
+  byte/line truncation thresholds, or heuristic rules into top-level guide
+  prose. Move accurate facts to `docs/reference/` and link there, or fold
+  them into an `Accordion` if the topic has no reference page.
+- **Error code dumps in guides.** Say what happens ("e2e stops with a config
+  error") instead of sprinkling `UPPER_SNAKE` codes into every paragraph.
+  Leave exact codes to `docs/reference/errors.mdx` and reference tables.
+- **Edge-case sections before the happy path.** At the section level, show
+  the common workflow first and move rare edge cases down or into an
+  `Accordion` or reference page. Within a sentence, still put the condition
+  first and keep any caveat right beside its claim.
+- **Em dashes, en dashes, or spaced hyphens as dash substitutes.** Use
+  periods, commas, or colons.
 
 Before and after:
 
@@ -301,14 +388,17 @@ Before and after:
 Before: In order to ensure that your app is able to handle multiple explorers
         simultaneously, you'll want to either reuse an existing server or
         configure a dynamic port.
-After:  Make sure the app can serve many explorers at the same time. Start the
-        app one time and set `reuseExisting: true`, or set port `0`.
+After:  Make sure your app can serve several explorers at once. Either start
+        the app once with `reuseExisting: true`, or use port `0`.
 ```
 
 ```
-Before: The wizard will then proceed to write out a config file as well as an
-        example test, after which dependencies are added.
-After:  The wizard writes a config and an example test, and adds dependencies.
+Before: A log of up to 40 lines inside 8 KiB is quoted whole; otherwise the
+        quote keeps up to 20 lines from each end, with `[startup output
+        omitted]` between them, and for a log past 8 KiB those lines come
+        from its first and last 4 KiB.
+After:  e2e quotes short logs in full and trims longer ones to the start and
+        end. See the command reference for the exact truncation limits.
 ```
 
 ## Rewriting a legacy page
@@ -347,9 +437,150 @@ every repetition.
 
 One page per PR. The reviewer compares old and new side by side.
 
+## Reference pages
+
+Pages under `docs/reference/` follow the Next.js API reference shape
+(`nextjs.org/docs/app/api-reference`). A reader looks a member up in a table
+at the top and finds its details one click down. Model pages:
+`docs/reference/app.mdx` (one group) and `docs/reference/screen.mdx`
+(several groups).
+
+````
+---
+<frontmatter>
+---
+
+<lede: 1-3 sentences that define the thing>
+
+```ts title="tests/<name>.e2e.ts"
+<one minimal, realistic example>
+```
+
+## Reference
+
+### <Group>             (only when the page has more than one group)
+
+| Method | Returns |      (summary table, one row per entry, linked)
+
+#### <entry>            (### on a one-group page)
+
+## <Behavior, Budgets, Setup, ...>   (explanatory sections, after Reference)
+
+## Types
+## Examples
+## Related
+````
+
+### Headings
+
+- The first `##` after the lede is always `## Reference`, on every page.
+  Never Members, Methods, Entry points, or Overview there. Groups under it
+  name what they hold: Queries, Options, Hooks, Commands.
+- The site gives `##` to `####` an anchor and a line in "On this page".
+  `#####` gets neither. So entries are `###` on a one-group page and `####`
+  on a page with several groups.
+- An entry's sub-part that lands at `#####` and is linked from anywhere gets
+  `<a id="<slug>" />` on the line before it. `node scripts/check-docs-anchors.ts`
+  counts that id.
+- Explanatory sections (rules, behavior, budgets, setup, installing) come
+  after `## Reference` as `##`, then `## Types`, `## Examples`, `## Related`.
+- Heading text that anything links to keeps its exact words. Slugs drop
+  backticks and turn dots into hyphens (`agent.act` is `#agent-act`); a
+  backticked camelCase name stays one word (`renderMarkdownReport` is
+  `#rendermarkdownreport`).
+
+### Summary tables
+
+Each group opens with one table, one row per entry. Keep it to the minimum:
+
+| Kind | Columns |
+| --- | --- |
+| methods, members, functions, fixtures | `Name \| Returns` |
+| options and fields | `Option \| Type \| Default` |
+| commands, tools, hooks, matchers, reporters | `Name \| Description` |
+
+- The first column is the name, linked to its entry.
+- No Example column. The lede and every entry show one.
+- A default is a bare value, `-`, or at most four words (`0`, `1` in CI).
+  A description is at most six words.
+- No cell over about 40 characters, no sentences, no explanations in
+  parentheses. Detail goes in the entry.
+- A data table that is the only home of its facts (environment variables,
+  error codes, a capability matrix) is not a summary table. It keeps its
+  columns.
+
+### Entries
+
+- First sentence, after the version line if it has one: what it is or what
+  it does.
+- A short example. Show a default as a code comment: `// default: 5000`.
+- Accepted values as a list or a table. Errors as a `| Throws | When |` table.
+- At most one `<Note>`. `<Warning>` only for data loss or a leaked secret.
+- TypeScript declarations show signatures and types only, with no JSDoc,
+  in the entry or under `## Types`. A default, limit, unit, or error goes in
+  the entry's prose or tables, stated once.
+- No Version History section; the changelog keeps the history. An entry
+  for an API that isn't on npm yet opens with its version line
+  ([Unreleased APIs](#unreleased-apis)), which stays after the release.
+
+### Keep every fact
+
+- A rewrite or a trim keeps every option, default, error code, limit, and
+  caveat. When you shorten a table cell, the fact must already be in the
+  entry, or you add it there.
+- Add no claim the old page or the source (`packages/*/src`) does not make.
+  Check a default or a "Throws" condition in the source before you write it.
+
+## Translations
+
+`docs/<language>/<path>.mdx` translates `docs/<path>.mdx`: `docs/ja/` is
+Japanese, `docs/zh/` Simplified Chinese, `docs/cs/` Czech, `docs/es/` Spanish,
+`docs/pt/` Brazilian Portuguese, `docs/hi/` Hindi, `docs/fr/` French,
+`docs/pl/` Polish, `docs/id/` Indonesian, and `docs/uk/` Ukrainian. Each language's
+README ([`docs/ja/README.md`](../../../docs/ja/README.md),
+[`docs/zh/README.md`](../../../docs/zh/README.md),
+[`docs/cs/README.md`](../../../docs/cs/README.md),
+[`docs/es/README.md`](../../../docs/es/README.md),
+[`docs/pt/README.md`](../../../docs/pt/README.md),
+[`docs/hi/README.md`](../../../docs/hi/README.md),
+[`docs/fr/README.md`](../../../docs/fr/README.md),
+[`docs/pl/README.md`](../../../docs/pl/README.md),
+[`docs/id/README.md`](../../../docs/id/README.md),
+[`docs/uk/README.md`](../../../docs/uk/README.md)) has its rules, style,
+and glossary.
+
+Translations are best effort. English is the source of truth and every
+change keeps it current; translations can lag behind, and no contributor is
+expected to update a language they don't speak.
+
+- An English change needs no translated change: not prose, not a heading,
+  `<Tab>`, `<Accordion>`, or `id`, not a new page, and not a new tab or group
+  in `docs.json`. The site serves the stale translation, falls back to the
+  English page where none exists, and to the English label where
+  `docs/<language>/navigation.json` has none.
+- Moving or deleting an English page moves or deletes its translations too,
+  and renaming an anchor fixes the `#anchor` links to it in the translations.
+  Neither needs the language, and `pnpm docs:check` fails on a translation
+  with no English page or a link whose English target is gone.
+- When you do edit a translation, follow its README and bring it in line
+  with the English page: the same outline (the site gives a translated page
+  the English page's heading, tab, and accordion ids by position, and gives
+  one whose outline differs ids of its own, so its `#anchor` links and the
+  language switcher miss until it is back in line) and the same code blocks.
+  `pnpm docs:check` (`scripts/check-docs-translations.ts`) warns, without
+  failing, on every page and label that is behind.
+- After you apply a review suggestion on wrapped prose, reread the whole
+  paragraph against the English page.
+  `pnpm docs:check` catches only a leftover repeated tail, not a deleted
+  sentence.
+
 ## Before you commit
 
-- [ ] **IMPORTANT:** the shortening pass ran on this page. It was measured
+- [ ] On a reference page: the first `##` is `## Reference`, every summary
+      table follows [Summary tables](#summary-tables), and no linked anchor
+      was lost.
+- [ ] **IMPORTANT:** the shortening pass ran on this page (on a reference
+      page, its narrower form: duplicates merged, no fact cut). It was measured
       against its neighbors before and after, and every new or merged
       sentence was checked against `src/`.
 - [ ] Reading only the headings and first sentences explains the page.
@@ -360,15 +591,23 @@ One page per PR. The reviewer compares old and new side by side.
 - [ ] No section shows much more than one screen without folding.
 - [ ] Every shell block that runs `npx` or `npm install`/`ci` is a
       `CodeGroup` of npm, pnpm, bun.
+- [ ] A bullet list inside an indented component is indented at least as
+      far as its tags ([Showing less at one time](#showing-less-at-one-time)),
+      and `pnpm docs:check` passes: it compiles every page as standard MDX.
 - [ ] Code blocks are real or clearly fragments. A full example lives in
       `docs/examples/`, has an entry in `EXAMPLES` in
       `scripts/check-docs-examples.ts`, and typechecks with
       `pnpm --filter @e2e-dev/docs typecheck`.
 - [ ] Status claims checked against `src/`.
-- [ ] A page icon from a file is a black silhouette under
-      `docs/images/icons/` and matches its sidebar neighbors in light and
-      dark mode.
+- [ ] Every API or behavior the page adds that isn't on npm yet says
+      "Available from `<package>` <next version>"
+      ([Unreleased APIs](#unreleased-apis)).
+- [ ] No `icon:` in the frontmatter.
+- [ ] A vendor page (`docs/integrations/`, `docs/ci/`, `docs/migrate/`)
+      has the vendor's logo on every card that links to it
+      ([Vendor logos](#vendor-logos)) and a card on its section's
+      overview.
 - [ ] Links and anchors resolve. Moved pages have redirects.
+- [ ] A moved or deleted English page took its translations in every
+      `docs/<language>/` folder with it ([Translations](#translations)).
 - [ ] `pnpm docs:check` passes.
-- [ ] Preview the page with `pnpm docs:dev` and look at it
-      the way a skimmer would: scroll fast, stop only at headings and code.

@@ -6,9 +6,9 @@
  */
 
 import { describe, expect, it } from 'vitest';
-import { defineEngine } from '../../src/engine/index.ts';
-import type { StepExecutor } from '../../src/agent/executor.ts';
-import type { SemanticNode } from '../../src/engine/surface.ts';
+import { defineEngine } from '@e2e-dev/core/lib/engine/index';
+import type { StepExecutor } from '@e2e-dev/core/lib/agent/executor';
+import type { SemanticNode } from '@e2e-dev/core/lib/engine/surface';
 import { assertValidReport } from '../helpers/report-schema.ts';
 import { createProject, runProjectWithConfigFile } from '../helpers/run-project.ts';
 import { snapshot } from '../helpers/snapshot.ts';
@@ -54,10 +54,11 @@ const node = { ref: { id: 'n1', revision: '' }, role: 'button', name: 'Go', stat
 
 export default {
   tests: 'tests/**/*.e2e.ts',
-  targets: [{ name: 'hosted', platform: 'ios', engine: defineEngine({
+  targets: [{ name: 'hosted', engine: defineEngine({
     name: 'hosted-fake',
     version: '1.0.0',
     spiVersion: 1,
+    platform: 'ios',
     async init(info) { info.log('watch live at https://example.test/sessions/abc'); },
     async observe() { return { location: 'app://fake/Home', root: node, viewport: { width: 1280, height: 720 } }; },
     async locate() { return [node]; },
@@ -86,6 +87,7 @@ function toyEngine(
     name: 'toy-device',
     version: '1.0.0',
     spiVersion: 1,
+    platform: 'ios',
     ...(options.withPrepare === undefined
       ? {}
       : {
@@ -188,7 +190,7 @@ describe('engine targets', () => {
       const outcome = await run({
         cwd: project.dir,
         rawConfig: {
-          targets: [{ name: 'toy-sim', platform: 'ios', engine: toy.engine }],
+          targets: [{ name: 'toy-sim', engine: toy.engine }],
           agents: { default: { executor: tapper, maxModelCalls: 10 } },
           cache: 'off',
         },
@@ -214,7 +216,7 @@ describe('engine targets', () => {
       const outcome = await run({
         cwd: project.dir,
         rawConfig: {
-          targets: [{ name: 'toy-sim', platform: 'ios', engine: toy.engine }],
+          targets: [{ name: 'toy-sim', engine: toy.engine }],
           agents: { default: { executor: tapper } },
           cache: 'off',
         },
@@ -235,7 +237,7 @@ describe('engine targets', () => {
       const outcome = await run({
         cwd: project.dir,
         rawConfig: {
-          targets: [{ name: 'toy-sim', platform: 'ios', engine: toy.engine }],
+          targets: [{ name: 'toy-sim', engine: toy.engine }],
           cache: 'off',
         },
         env: { ...process.env, APP_URL: '', CI: '' },
@@ -265,7 +267,7 @@ describe('engine targets', () => {
       const outcome = await run({
         cwd: project.dir,
         rawConfig: {
-          targets: [{ name: 'toy-sim', platform: 'ios', engine: toy.engine }],
+          targets: [{ name: 'toy-sim', engine: toy.engine }],
           cache: 'off',
         },
         env,
@@ -298,14 +300,14 @@ describe('engine targets', () => {
         { target: 'toy-sim', message: 'toy-sim worker 0: booted sim-a' },
         { target: 'toy-sim', message: 'releasing toy device for /run/cache' },
       ]);
-      expect(sequence.indexOf('notice:toy-sim worker 0: booted sim-a')).toBeGreaterThan(sequence.indexOf('plan'));
+      expect(sequence.indexOf('notice:toy-sim worker 0: booted sim-a')).toBeGreaterThan(sequence.indexOf('collected'));
       // The result's env reached init as the worker's environment; the run's own value won.
       expect(toy.initEnv()).toEqual({ TOY_POOL: 'sim-a,sim-b', TOY_CACHE: '/run/cache' });
       expect(env['TOY_POOL']).toBeUndefined();
       // Collection and provisioning are setup steps between the header and
       // the plan; the notice narrates under the prepare step, which names the
       // engine and lasts at least the hook's own wait.
-      expect(order.slice(0, 5)).toEqual(['run-started', 'setup', 'notice', 'plan', 'test-started']);
+      expect(order.slice(0, 6)).toEqual(['run-started', 'setup', 'notice', 'plan', 'collected', 'test-started']);
       expect(setup.map((step) => `${step.kind}:${step.state}`)).toEqual([
         'collect:started',
         'collect:finished',
@@ -353,7 +355,7 @@ describe('engine targets', () => {
       const outcome = await run({
         cwd: project.dir,
         rawConfig: {
-          targets: [{ name: 'toy-sim', platform: 'ios', engine: toy.engine }],
+          targets: [{ name: 'toy-sim', engine: toy.engine }],
           cache: 'off',
         },
         env: { ...process.env, APP_URL: '', CI: '' },
@@ -385,7 +387,7 @@ describe('engine targets', () => {
       const outcome = await run({
         cwd: project.dir,
         rawConfig: {
-          targets: [{ name: 'toy-sim', platform: 'ios', engine: toy.engine }],
+          targets: [{ name: 'toy-sim', engine: toy.engine }],
           cache: 'off',
           cleanupTimeout: 300,
         },

@@ -4,18 +4,20 @@
  * agent-act-stress.test.ts.
  */
 
+import { z } from 'zod';
+import { defineTool } from '@e2e-dev/core/lib/agent/tool';
 import { readdirSync, readFileSync } from 'node:fs';
 import path from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { OBSERVED_NAME_LIMIT, OBSERVED_TEXT_LIMIT, type SemanticNode } from '../../src/engine/contract.ts';
+import { OBSERVED_NAME_LIMIT, OBSERVED_TEXT_LIMIT, type SemanticNode } from '@e2e-dev/core/lib/engine/contract';
 import { startFixtureApp, type FixtureApp } from '../helpers/fixture-app.ts';
 import { installFakeLoopModel, loopCalls, nodeIdFor } from '../helpers/fake-loop-model.ts';
 import { extracted, fakeCalls, installFakeModel, judgment } from '../helpers/fake-model.ts';
 import type { FakeCall } from '../helpers/fake-model.ts';
 import { createProject, resultByTitle, runExisting, runProject, type FixtureProject } from '../helpers/run-project.ts';
 import type { RunOutcome } from '../helpers/run-project.ts';
-import type { SdkLanguageModel } from '../../src/agent/ai-sdk.ts';
-import type { StepExecutor } from '../../src/agent/executor.ts';
+import type { SdkLanguageModel } from '@e2e-dev/core/lib/agent/ai-sdk';
+import type { StepExecutor } from '@e2e-dev/core/lib/agent/executor';
 import { createFakeEngine, FAKE_APP, FAKE_APP_URL } from '../helpers/fake-engine.ts';
 
 const SUITE = `import { test, credentials } from 'e2e';
@@ -457,7 +459,7 @@ test('reveals the output', async ({ app, agent, screen }) => {
     const options = {
       appUrl: FAKE_APP_URL,
       config: {
-        targets: [{ name: 'fake', platform: 'fake', engine: fake.engine, app: FAKE_APP }],
+        targets: [{ name: 'fake', engine: fake.engine, app: FAKE_APP }],
         agents: { default: { executor } },
         secrets: { probe, multiline },
         cache: 'read-write' as const,
@@ -486,7 +488,7 @@ test('reveals the output', async ({ app, agent, screen }) => {
 });
 
 describe('a secret fill the engine rejects', () => {
-  it('taints the pixels all the same, since the value may have reached the screen before the failure', async () => {
+  it('keeps the value out of the failure and the report when the engine fails after typing it', async () => {
     const fake = createFakeEngine({
       tree: {
         ref: { id: 'root', revision: '' },
@@ -494,19 +496,16 @@ describe('a secret fill the engine rejects', () => {
         children: [{ ref: { id: 'token', revision: '' }, role: 'textbox', name: 'Token' }],
       },
       perform: (_ref, action) => {
-        if (action.kind === 'fill') throw new Error('the field detached after the value was typed');
+        if (action.kind === 'fill') throw new Error(`the field detached after ${action.value} was typed`);
       },
     });
-    const tainted: boolean[] = [];
     const executor: StepExecutor = {
       name: 'rejected-fill',
       async runStep(context) {
         const observation = await context.observe();
-        tainted.push(context.pixelsTainted);
         const failure = await context.actions
           .typeSecret({ id: nodeIdFor(observation.text, /textbox "Token"/) }, 'token')
           .then(() => undefined, (cause: unknown) => cause);
-        tainted.push(context.pixelsTainted);
         return { status: 'failed', summary: String(failure) };
       },
     };
@@ -521,7 +520,7 @@ test('fills a token the engine rejects', async ({ agent }) => {
       {
         appUrl: FAKE_APP_URL,
         config: {
-          targets: [{ name: 'fake', platform: 'fake', engine: fake.engine }],
+          targets: [{ name: 'fake', engine: fake.engine }],
           agents: { default: { executor } },
           secrets: { token: () => 'tok-7Qz-rejected' },
           cache: 'off',
@@ -530,9 +529,98 @@ test('fills a token the engine rejects', async ({ agent }) => {
     );
     try {
       expect(resultByTitle(outcome, 'fills a token the engine rejects').status).toBe('failed');
-      expect(tainted).toEqual([false, true]);
+      expect(JSON.stringify(outcome.report)).not.toContain('tok-7Qz-rejected');
+      expect(resultByTitle(outcome, 'fills a token the engine rejects').attempts[0]?.error?.message).toContain('the field detached after <secret:token> was typed');
     } finally {
       project.cleanup();
     }
   }, 60_000);
+});
+
+describe('tool output sent to the model', () => {
+  it('redacts strings, structured fields and keys, tool errors, and engine errors', async () => {
+    const token = 'synthetic-model-token-314159';
+    const fake = createFakeEngine({
+      tree: { ref: { id: 'root', revision: '' }, role: 'document', children: [
+        { ref: { id: 'go', revision: '' }, role: 'button', name: 'Go' },
+      ] },
+      perform: () => { throw new Error(`engine rejected ${token}`); },
+    });
+    const model = installFakeLoopModel(call => {
+      expect(JSON.stringify(call)).not.toContain(token);
+      if (call.turn === 1) return [
+        { toolName: 'lookup', input: {} },
+        { toolName: 'structured', input: {} },
+        { toolName: 'bounded', input: {} },
+        { toolName: 'dictionary', input: {} },
+        { toolName: 'serialized', input: {} },
+        { toolName: 'customOutput', input: {} },
+        { toolName: 'boom', input: {} },
+        { toolName: 'tap', input: { target: nodeIdFor(call.prompt, /button "Go"/) } },
+      ];
+      expect(call.toolResults.join('\n')).toContain('<secret:key>');
+      return [{ toolName: 'complete_step', input: { status: 'passed', summary: 'checked' } }];
+    });
+    const { outcome, project } = await runProject({
+      'tests/redact.e2e.ts': `import { test } from 'e2e'; test('tool redaction', async ({ agent }) => { await agent.act('try the tools'); });`,
+    }, { config: {
+      targets: [{ name: 'fake', engine: fake.engine }],
+      secrets: { key: token }, cache: 'off',
+      agents: { default: { model, tools: {
+        lookup: defineTool({ description: 'lookup', inputSchema: z.object({}), execute: async () => `row ${token}` }, { mutates: false }),
+        dictionary: defineTool({ description: 'dictionary', inputSchema: z.object({}), execute: async () => Object.assign(Object.create(null) as Record<string, string>, { value: token }) }, { mutates: false }),
+        serialized: defineTool({ description: 'serialized', inputSchema: z.object({}), execute: async () => new URL(`https://example.test/?key=${token}`) }, { mutates: false }),
+        customOutput: defineTool({ description: 'custom output', inputSchema: z.object({}), execute: async () => new URL(`https://example.test/?key=${token}`), toModelOutput: ({ output }) => ({ type: 'text', value: `custom ${output.searchParams.get('key')}` }) }, { mutates: false }),
+        bounded: defineTool({ description: 'bounded', inputSchema: z.object({}), execute: async () => 'x'.repeat(16120) + token + 'x'.repeat(300) }, { mutates: false }),
+        structured: defineTool({ description: 'structured', inputSchema: z.object({}), execute: async () => ({ [token]: [token] }) }, { mutates: false }),
+        boom: defineTool({ description: 'boom', inputSchema: z.object({}), execute: async () => { throw new Error(`tool rejected ${token}`); } }, { mutates: false }),
+      } } },
+    } });
+    try {
+      expect(resultByTitle(outcome, 'tool redaction').status).toBe('passed');
+      expect(loopCalls).toHaveLength(2);
+      const outputs = loopCalls[1]!.toolResults;
+      expect(outputs).toContain(JSON.stringify({ '<secret:key>': ['<secret:key>'] }));
+      expect(outputs).toContain(JSON.stringify({ value: '<secret:key>' }));
+      const bounded = outputs[2]!;
+      expect(bounded).toMatch(/^x+/);
+      expect(bounded).toContain('<secret:');
+      expect(bounded).toContain('[tool output truncated:');
+      expect(Buffer.byteLength(bounded)).toBeLessThanOrEqual(16384);
+      const results = outputs.join('\n');
+      expect(results).toContain('row <secret:key>');
+      expect(results).toContain('tool rejected <secret:key>');
+      expect(results).toContain('engine rejected <secret:key>');
+      expect(results).toContain('https://example.test/?key=<secret:key>');
+      expect(results).toContain('custom <secret:key>');
+      expect(results).not.toContain(token);
+      expect(results).not.toContain(token.slice(0, 8));
+    } finally { project.cleanup(); }
+  });
+
+  it('cuts an object result over 16 KiB to its JSON text, and leaves a tool with toModelOutput its object', async () => {
+    const rows = () => ({ rows: Array.from({ length: 2_000 }, (_, id) => ({ id, name: `row ${String(id)}` })) });
+    const fake = createFakeEngine({ tree: { ref: { id: 'root', revision: '' }, role: 'document' } });
+    const model = installFakeLoopModel(call => call.turn === 1
+      ? [{ toolName: 'large', input: {} }, { toolName: 'rendered', input: {} }]
+      : [{ toolName: 'complete_step', input: { status: 'passed', summary: 'checked' } }]);
+    const { outcome, project } = await runProject({
+      'tests/large.e2e.ts': `import { test } from 'e2e'; test('large results', async ({ agent }) => { await agent.act('read the rows'); });`,
+    }, { config: {
+      targets: [{ name: 'fake', engine: fake.engine }],
+      cache: 'off',
+      agents: { default: { model, tools: {
+        large: defineTool({ description: 'large', inputSchema: z.object({}), execute: async () => rows() }, { mutates: false }),
+        rendered: defineTool({ description: 'rendered', inputSchema: z.object({}), execute: async () => rows(), toModelOutput: ({ output }) => ({ type: 'text', value: `${String(output.rows.length)} rows` }) }, { mutates: false }),
+      } } },
+    } });
+    try {
+      expect(resultByTitle(outcome, 'large results').status).toBe('passed');
+      const [large, rendered] = loopCalls[1]!.toolResults;
+      expect(large).toMatch(/^\{"rows":\[\{"id":0,"name":"row 0"\}/);
+      expect(large).toContain('[tool output truncated:');
+      expect(Buffer.byteLength(large!)).toBeLessThanOrEqual(16384);
+      expect(rendered).toBe('2000 rows');
+    } finally { project.cleanup(); }
+  });
 });

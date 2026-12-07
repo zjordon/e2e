@@ -39,6 +39,19 @@ test('screen.swipe({ from, to }) moves the pointer along the path', async ({ app
   await expect(screen.getByLabel('Pad state')).toHaveText('swiped from 10,20 to 250,20');
 });
 
+test('screen.tapAt and screen.swipe take percentages of the viewport', { platforms: ['web'] }, async ({ app, browser, screen }) => {
+  await browser.setViewport({ width: 1000, height: 800 });
+  await app.open('/pointer');
+  const box = await boxOf(screen.getByRole('image', 'Pointer pad'));
+  const onPad = (x: number, y: number) => `${Math.round(x - box.x)},${Math.round(y - box.y)}`;
+
+  await screen.tapAt({ x: '10%', y: '25%' });
+  await expect(screen.getByLabel('Pad state')).toHaveText(`tapped at ${onPad(100, 200)}`);
+
+  await screen.swipe({ from: { x: '10%', y: '25%' }, to: { x: '30%', y: 200 } });
+  await expect(screen.getByLabel('Pad state')).toHaveText(`swiped from ${onPad(100, 200)} to ${onPad(300, 200)}`);
+});
+
 test('a path swipe drags and drops on the board', async ({ app, screen }) => {
   await app.open('/board');
 
@@ -49,7 +62,7 @@ test('a path swipe drags and drops on the board', async ({ app, screen }) => {
   await expect(screen.getByLabel('Board state')).toHaveText('Design review is done');
 });
 
-test.describe('raw pointer input', { requires: ['browser'] }, () => {
+test.describe('raw pointer input', { platforms: ['web'] }, () => {
   test('raw mouse input drags along the pad', async ({ app, screen, browser }) => {
     await app.open('/pointer');
     const box = await boxOf(screen.getByRole('image', 'Pointer pad'));
@@ -60,4 +73,31 @@ test.describe('raw pointer input', { requires: ['browser'] }, () => {
     await browser.mouse.up();
     await expect(screen.getByLabel('Pad state')).toHaveText('swiped from 10,20 to 150,20');
   });
+});
+
+test('screen.doubleTapAt edits a label beneath a sibling SVG', { platforms: ['web'] }, async ({ app, browser, screen }) => {
+  await app.open('/pointer');
+  const label = screen.getByRole('textbox', 'Edit label');
+  const point = centerOf(await boxOf(label));
+  const hit = await browser.evaluate(({ x, y }: { x: number; y: number }) => {
+    const node = document.querySelector<HTMLElement>('#diagram-node')!;
+    node.dataset['events'] = '';
+    for (const type of ['mousedown', 'mouseup', 'click', 'dblclick'] as const) {
+      node.addEventListener(type, (event) => {
+        node.dataset['events'] += `${event.type}|${event.isTrusted}|${event.button}|${event.detail}|${event.clientX},${event.clientY};`;
+      });
+    }
+    const target = document.elementFromPoint(x, y);
+    return { tag: target?.localName ?? null, node: target?.closest('#diagram-node')?.id ?? null };
+  }, { x: point.x, y: point.y });
+  expect(hit).toEqual({ tag: 'path', node: 'diagram-node' });
+  await screen.doubleTapAt(point);
+  const events = await browser.evaluate(() => document.querySelector<HTMLElement>('#diagram-node')!.dataset['events'] ?? '');
+  const at = `${Math.round(point.x)},${Math.round(point.y)}`;
+  expect(events).toBe(
+    `mousedown|true|0|1|${at};mouseup|true|0|1|${at};click|true|0|1|${at};` +
+    `mousedown|true|0|2|${at};mouseup|true|0|2|${at};click|true|0|2|${at};dblclick|true|0|2|${at};`,
+  );
+  await label.fill('Renamed');
+  await expect(label).toHaveValue('Renamed');
 });

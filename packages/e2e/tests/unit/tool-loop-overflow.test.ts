@@ -1,15 +1,17 @@
 import { describe, expect, it } from 'vitest';
 import { z } from 'zod';
-import { defineTool } from '../../src/agent/tool.ts';
-import { resolveConfig } from '../../src/config/resolve.ts';
-import { defineEngine, type EngineHandle } from '../../src/engine/index.ts';
-import { createEngineSession } from '../../src/engine/session.ts';
-import { Deadline } from '../../src/internal/time.ts';
-import { AttemptBudget } from '../../src/run/budget.ts';
-import { createFixtures } from '../../src/run/fixtures.ts';
-import { StepRecorder } from '../../src/run/steps.ts';
-import { WorkerModels } from '../../src/run/worker-models.ts';
-import type { E2EConfig } from '../../src/types.ts';
+import { createToolLoopExecutor } from '@e2e-dev/core/lib/agent/tool-loop';
+import { createProjectTools } from '@e2e-dev/core/lib/agent/default-agent';
+import { defineTool } from '@e2e-dev/core/lib/agent/tool';
+import { resolveConfig } from '../../src/config/resolve-run.ts';
+import { defineEngine, type EngineHandle } from '@e2e-dev/core/lib/engine/index';
+import { createEngineSession } from '@e2e-dev/core/lib/engine/session';
+import { Deadline } from '@e2e-dev/core/lib/internal/time';
+import { AttemptBudget } from '@e2e-dev/core/lib/run/budget';
+import { createFixtures } from '@e2e-dev/core/lib/run/fixtures';
+import { StepRecorder } from '@e2e-dev/core/lib/run/steps';
+import { WorkerModels } from '@e2e-dev/core/lib/run/worker-models';
+import type { E2EConfig } from '../../src/run-types.ts';
 import { runAgentStepsOnFakeTime } from '../helpers/agent-fake-time.ts';
 import { installFakeLoopModel, loopCalls } from '../helpers/fake-loop-model.ts';
 import { snapshot } from '../helpers/snapshot.ts';
@@ -19,7 +21,7 @@ runAgentStepsOnFakeTime();
 /** A real fixture graph with an in-memory engine and no runner process or model provider. */
 function runtime(engine: EngineHandle, overrides: Partial<E2EConfig> = {}) {
   const config = resolveConfig(
-    { targets: [{ name: 'fake', platform: 'custom', engine }], cache: 'off', ...overrides },
+    { targets: [{ name: 'fake', engine }], cache: 'off', ...overrides },
     { projectRoot: process.cwd(), env: {} },
   );
   const signal = new AbortController().signal;
@@ -32,7 +34,7 @@ function runtime(engine: EngineHandle, overrides: Partial<E2EConfig> = {}) {
     budget: new AttemptBudget(signal, new Deadline(10_000)),
     runId: 'run',
     attemptId: 'attempt',
-    attempt: { testId: 'test', attemptId: 'attempt', index: 0, signal, memory: new Map() },
+    attempt: { testId: 'test', attemptId: 'attempt', titlePath: [], index: 0, signal, memory: new Map() },
     artifacts: { dir: '/tmp', register: () => 'artifact', link: () => 'artifact' },
     priorSteps: () => steps.completed(),
     agentContext: undefined,
@@ -42,7 +44,7 @@ function runtime(engine: EngineHandle, overrides: Partial<E2EConfig> = {}) {
   return { fixtures, steps };
 }
 
-const engine = () => defineEngine({ name: 'fake', version: '1', spiVersion: 1, observe: async () => snapshot([]) });
+const engine = () => defineEngine({ name: 'fake', version: '1', spiVersion: 1, platform: 'custom', observe: async () => snapshot([]) });
 
 /** A screen whose text is far longer than the overflow clip, as a dense page is. */
 const bigScreen = () =>
@@ -50,6 +52,7 @@ const bigScreen = () =>
     name: 'fake',
     version: '1',
     spiVersion: 1,
+    platform: 'custom',
     observe: async () =>
       snapshot(Array.from({ length: 600 }, (_, i) => ({ ref: { id: `n${String(i)}`, revision: '' }, role: 'text', name: `row ${String(i)} ${'x'.repeat(40)}` }))),
   });
@@ -60,6 +63,7 @@ const changingBigScreen = (variant: () => number) =>
     name: 'fake',
     version: '1',
     spiVersion: 1,
+    platform: 'custom',
     observe: async (_context, options) =>
       snapshot(
         Array.from({ length: 600 }, (_, i) => ({
@@ -79,15 +83,16 @@ const OVERFLOW = 'prompt is too long: 300000 tokens > 200000 maximum';
 const peek = defineTool({ inputSchema: z.object({}), execute: async () => 'looked' }, { mutates: false });
 
 describe('tool loop context overflow', () => {
-  it('shrinks the history and retries once when the provider refuses the request as too large', async () => {
+  it.each(['act', 'assert'] as const)('shrinks overflow history for a %s loop unless inconclusiveOnOverflow is set', async kind => {
     const model = installFakeLoopModel(({ turn }) => {
       if (turn === 1) return [{ toolName: 'peek', input: {} }];
       if (turn === 2) throw new Error(OVERFLOW);
       return [{ toolName: 'complete_step', input: { status: 'passed', summary: 'read the rows' } }];
     });
-    const { fixtures, steps } = runtime(bigScreen(), { agents: { default: { tools: { peek }, model } } });
+    const executor = kind === 'assert' ? createToolLoopExecutor({ name: 'custom-loop', tools: context => createProjectTools(context, { peek }), buildPrompt: async context => (await context.observe()).text }) : undefined;
+    const { fixtures, steps } = runtime(bigScreen(), { agents: { default: executor === undefined ? { tools: { peek }, model } : { executor, model } } });
 
-    await fixtures.agent.act('read the big output');
+    await fixtures.agent[kind]('read the big output');
 
     expect(loopCalls).toHaveLength(3);
     // The second request carried the whole opening screen; the retried request
@@ -100,6 +105,21 @@ describe('tool loop context overflow', () => {
     expect(step.status).toBe('passed');
     // The refused request never answered, so it is not a model call the step paid for.
     expect(step.metrics?.modelCalls).toBe(2);
+  });
+
+  it('sends the wind-down notice once when the turn that carried it is shrunk and sent again', async () => {
+    const model = installFakeLoopModel(({ turn }) => {
+      if (turn === 1) throw new Error(OVERFLOW);
+      return [{ toolName: 'complete_step', input: { status: 'passed', summary: 'read the rows' } }];
+    });
+    const { fixtures } = runtime(bigScreen(), { agents: { default: { model, maxModelCalls: 5 } } });
+
+    await fixtures.agent.act('read the big output');
+
+    expect(loopCalls).toHaveLength(2);
+    expect(loopCalls[0]!.lastPrompt).toContain('Only 5 turns remain');
+    expect(loopCalls[1]!.lastPrompt).toContain('Only 5 turns remain');
+    expect(loopCalls[1]!.userMessages).toBe(loopCalls[0]!.userMessages);
   });
 
   it('shrinks a pixel-mode history, where every screen rides a result with its screenshot, and retries', async () => {
@@ -167,5 +187,41 @@ describe('tool loop context overflow', () => {
 
     await expect(fixtures.agent.act('read the big output')).rejects.toMatchObject({ code: 'MODEL_PROVIDER_FAILED' });
     expect(loopCalls).toHaveLength(2);
+  });
+});
+
+it('fails an overflow as inconclusive without shrinking the history when inconclusiveOnOverflow is set', async () => {
+  const model = installFakeLoopModel(() => { throw new Error(OVERFLOW); });
+  const executor = createToolLoopExecutor({
+    name: 'evidence-keeping-loop',
+    inconclusiveOnOverflow: true,
+    tools: () => ({}),
+    buildPrompt: async context => (await context.observe()).text,
+  });
+  const { fixtures } = runtime(bigScreen(), { agents: { default: { model, executor } } });
+  await expect(fixtures.agent.assert('inspect the evidence')).rejects.toMatchObject({ code: 'ASSERTION_INCONCLUSIVE' });
+  expect(loopCalls).toHaveLength(1);
+});
+
+describe('act observation budget', () => {
+  /** The bytes of the opening screen one act step on the big screen sends under a 20,000-token ceiling. */
+  async function openingScreenBytes(instruction: string, params?: Record<string, string>): Promise<number> {
+    const model = installFakeLoopModel(() => [{ toolName: 'complete_step', input: { status: 'passed', summary: 'read the rows' } }]);
+    const { fixtures, steps } = runtime(bigScreen(), { agents: { default: { model, maxInputTokens: 20_000 } } });
+    await fixtures.agent.act(instruction, params === undefined ? {} : { params });
+    return steps.all()[0]!.metrics!.observationBytes;
+  }
+
+  it('cuts the screen by the step params every turn resends, as it does by the instruction', async () => {
+    const filler = 'y'.repeat(6_000);
+    const plain = await openingScreenBytes('read the rows');
+    const longInstruction = await openingScreenBytes(`read the rows ${filler}`);
+    const longParams = await openingScreenBytes('read the rows', { note: filler });
+
+    expect(longInstruction).toBeLessThan(plain - 5_000);
+    // Equal-sized text costs the screen the same whether it rides the
+    // instruction or the params; the two differ by the JSON wrapping and the
+    // line the cut lands on.
+    expect(Math.abs(longParams - longInstruction)).toBeLessThan(100);
   });
 });

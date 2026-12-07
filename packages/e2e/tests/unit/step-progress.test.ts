@@ -2,8 +2,8 @@
 
 import path from 'node:path';
 import { describe, expect, it } from 'vitest';
-import { StepRecorder, type StepProgress } from '../../src/run/steps.ts';
-import { AgentError } from '../../src/agent/error.ts';
+import { StepRecorder, type StepProgress } from '@e2e-dev/core/lib/run/steps';
+import { AgentError } from '@e2e-dev/core/lib/agent/error';
 
 function recorder(): { steps: StepRecorder; heard: StepProgress[] } {
   const heard: StepProgress[] = [];
@@ -96,6 +96,17 @@ describe('StepRecorder progress identity', () => {
         stepIndex: record!.index,
       });
     }
+  });
+
+  it('tells reporters how the cache took part as the step ends: its mode and reason, nothing else', async () => {
+    const { steps, heard } = recorder();
+    await steps.run('agent', 'agent.act', 'pay', async () => {
+      steps.attachAgentDetails({ cache: { mode: 'missed', reason: 'truncated', replayedActions: 0, totalActions: 2, entry: 'abc' } });
+    });
+    await steps.run('agent', 'agent.act', 'leave', async () => undefined);
+    const ends = heard.filter((progress) => progress.phase === 'end');
+    expect(ends[0]).toHaveProperty('cache', { mode: 'missed', reason: 'truncated' });
+    expect(ends[1]).not.toHaveProperty('cache');
   });
 
   it.each([

@@ -5,9 +5,10 @@
  */
 
 import { describe, expect, it } from 'vitest';
-import { EngineError } from 'e2e/engine';
-import { ConfigurationError, TestError } from 'e2e/engine';
-import { isTestErrorCode, navigationStaleOr, staleOr, translatePwError } from '../../src/support.ts';
+import { EngineError } from '@e2e-dev/core/engine';
+import { ConfigurationError, TestError } from '@e2e-dev/core/engine';
+import type { Page } from 'playwright-core';
+import { isTestErrorCode, navigationStaleOr, pageScriptFailure, staleOr, translatePwError } from '../../src/support.ts';
 
 function pwTimeout(text: string): Error {
   const error = new Error(text);
@@ -57,6 +58,36 @@ describe('translatePwError', () => {
     const error = translatePwError(pwTimeout('waiting for locator'), 'observe');
     expect(error).toMatchObject({ code: 'OPERATION_TIMEOUT', retryable: false });
   });
+
+  it('maps a selector Playwright cannot parse to a test-code INVALID_LOCATOR, not an engine fault', () => {
+    for (const text of [
+      'locator.evaluateAll: Unexpected token "" while parsing css selector "button[type="submit"". Did you mean to CSS.escape it?',
+      'Unknown engine "nope" while parsing selector "nope=button"',
+      'Malformed selector: >>',
+      "locator.count: SyntaxError: Failed to execute 'evaluate' on 'Document': The string '//[' is not a valid XPath expression.",
+      'locator.count: SyntaxError: Invalid regular expression: /(/: Unterminated group',
+    ]) {
+      const error = translatePwError(new Error(text), 'locate');
+      expect(error).toMatchObject({ code: 'INVALID_LOCATOR', category: 'test' });
+      expect(error.message).toBe(`locate failed: ${text}`);
+    }
+  });
+
+  it('reads an unparsable selector as INVALID_LOCATOR before the stale words in its message', () => {
+    const error = staleOr(new Error('locator.count: Unknown engine "nope" while parsing selector "nope=gone" not found'), 'locate');
+    expect(error).toMatchObject({ code: 'INVALID_LOCATOR', category: 'test' });
+  });
+
+  it('keeps a generic XPath or regex failure outside a locator call an engine fault', () => {
+    for (const text of [
+      "SyntaxError: Failed to execute 'evaluate' on 'Document': The string '//[' is not a valid XPath expression.",
+      'SyntaxError: Invalid regular expression: /(/: Unterminated group',
+    ]) {
+      const error = translatePwError(new Error(text), 'evaluate');
+      expect(error).toBeInstanceOf(EngineError);
+      expect((error as EngineError).code).toBe('ENGINE_FAILURE');
+    }
+  });
 });
 
 describe('isTestErrorCode', () => {
@@ -94,6 +125,14 @@ describe('navigationStaleOr', () => {
     expect(error).toMatchObject({ code: 'OPERATION_TIMEOUT', retryable: false });
   });
 
+  it.each(NAVIGATION_RACES)('keeps a timeout a timeout when its call log says %s', (line) => {
+    const timeout = pwTimeout(`Timeout 5000ms exceeded.\nCall log:\n  - ${line}`);
+    expect(navigationStaleOr(timeout, 'observe')).toMatchObject({
+      code: 'OPERATION_TIMEOUT',
+      retryable: false,
+    });
+  });
+
   it('leaves every other failure a non-retryable ENGINE_FAILURE', () => {
     const error = navigationStaleOr(new Error('protocol error'), 'observe');
     expect(error).toMatchObject({ code: 'ENGINE_FAILURE', retryable: false });
@@ -126,5 +165,51 @@ describe('staleOr', () => {
       code: 'OPERATION_TIMEOUT',
       retryable: false,
     });
+  });
+
+  it.each([
+    'resolved to hidden',
+    'element is not attached to the DOM',
+    'element was detached from the DOM',
+    'no element found',
+    'frame was detached',
+  ])(
+    'keeps a timeout a timeout when its call log says %s',
+    (line) => {
+      const timeout = pwTimeout(`Timeout 5000ms exceeded.\nCall log:\n  - waiting for locator('#x')\n  - locator ${line}`);
+      expect(staleOr(timeout, 'read')).toMatchObject({ code: 'OPERATION_TIMEOUT', retryable: false });
+    },
+  );
+});
+
+describe('pageScriptFailure', () => {
+  const pageError = new Error('locator.evaluateAll: TypeError: Map is not a constructor');
+
+  /** A page whose `:root` answers the utility-world count with `counts` in turn and fails the main-world evaluate. */
+  function probedPage(counts: readonly boolean[]): Page {
+    let call = 0;
+    const root = {
+      count: async () => {
+        if (!counts[call++]) throw new Error('Target page, context or browser has been closed');
+        return 1;
+      },
+      evaluate: async () => {
+        throw new Error('locator.evaluate: TypeError: Map is not a constructor');
+      },
+    };
+    return { locator: () => root } as unknown as Page;
+  }
+
+  it('classifies a failure the page caused while both worlds answer around it', async () => {
+    await expect(pageScriptFailure(probedPage([true, true]), pageError, 'locate', 1_000))
+      .resolves.toMatchObject({ code: 'EVALUATE_FAILED', category: 'test' });
+  });
+
+  it('leaves a frame that stops answering after the main-world probe to infrastructure', async () => {
+    await expect(pageScriptFailure(probedPage([true, false]), pageError, 'locate', 1_000)).resolves.toBeUndefined();
+  });
+
+  it('leaves a frame the utility world cannot read to infrastructure', async () => {
+    await expect(pageScriptFailure(probedPage([false]), pageError, 'locate', 1_000)).resolves.toBeUndefined();
   });
 });

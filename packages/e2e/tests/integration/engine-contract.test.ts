@@ -14,9 +14,10 @@ import { createFakeEngine, FAKE_APP, FAKE_APP_URL, type FakeEngineHandle } from 
 import { engineConfig } from '../helpers/fixture-config.ts';
 import { installFakeModel, judgment } from '../helpers/fake-model.ts';
 import { assertValidReport } from '../helpers/report-schema.ts';
+import { freePort } from '../helpers/free-port.ts';
 import { resultByTitle, runProject } from '../helpers/run-project.ts';
 import type { E2EConfig } from '../../src/index.ts';
-import { TestError } from '../../src/engine/index.ts';
+import { TestError } from '@e2e-dev/core/lib/engine/index';
 
 const APP_URL = FAKE_APP_URL;
 
@@ -57,6 +58,7 @@ describe('runner <-> engine contract', () => {
       expect(fake.inits).toHaveLength(1);
       const info = fake.inits[0]!;
       expect(info.app.site).toBe('127.0.0.1');
+      expect(info.app.origin).toBe(new URL(APP_URL).origin);
       expect((info.app as { baseUrl?: unknown }).baseUrl).toBeUndefined();
       expect((info as { testIdAttribute?: unknown }).testIdAttribute).toBeUndefined();
       expect(info.headed).toBe(false);
@@ -129,13 +131,15 @@ test('third test', async ({ app }) => {
           throw new Error('no device for you');
         },
       });
+      // The boot failure is memoized for the worker, so a retry could only record it again.
       const { outcome, project } = await runProject(
         { 'tests/init-fails.e2e.ts': PASSING_TEST },
-        { appUrl: APP_URL, config: engineConfig(fake.engine) },
+        { appUrl: APP_URL, config: engineConfig(fake.engine, { retries: 2 }) },
       );
       expect(outcome.exitCode).toBe(3);
       expect(fake.stats().attemptsStarted).toBe(0);
       const result = resultByTitle(outcome, 'taps a node');
+      expect(result.attempts).toHaveLength(1);
       expect(result.attempts[0]!.error?.category).toBe('infrastructure');
       expect(result.attempts[0]!.error?.message).toContain('no device for you');
       assertValidReport(outcome.report);
@@ -207,7 +211,7 @@ test('flaky against engine', { retries: 1 }, async ({ app }) => {
   );
 
   it(
-    'classifies a startAttempt EngineError as infrastructure, never consuming retry budget',
+    'classifies a startAttempt EngineError as infrastructure and retries it',
     async () => {
       const fake = createFakeEngine({
         onStartAttempt() {
@@ -229,12 +233,79 @@ test('flaky against engine', { retries: 1 }, async ({ app }) => {
       expect(error?.category).toBe('infrastructure');
       expect(error?.code).toBe('ENGINE_FAILURE');
       expect(error?.message).toContain('engine exploded');
-      // Infrastructure failures are not retry-eligible: one attempt despite retries: 2.
-      expect(result.attempts).toHaveLength(1);
+      expect(result.attempts).toHaveLength(3);
       expect(outcome.exitCode).toBe(3);
       // A failed launch still ends the attempt it may have half-opened.
-      expect(fake.stats().attemptsEnded).toBe(1);
+      expect(fake.stats().attemptsEnded).toBe(3);
       expect(fake.stats().disposes).toBe(1);
+      project.cleanup();
+    },
+    60_000,
+  );
+
+  it(
+    'reports a test flaky when it passes after an infrastructure failure',
+    async () => {
+      const fake = createFakeEngine({
+        onNavigate(_url, attemptIndex) {
+          if (attemptIndex === 0) throw engineFailure('ENGINE_FAILURE', 'daemon request timed out');
+        },
+      });
+      const { outcome, project } = await runProject(
+        { 'tests/infra-flaky.e2e.ts': PASSING_TEST },
+        { appUrl: APP_URL, config: engineConfig(fake.engine, { retries: 1 }) },
+      );
+      const result = resultByTitle(outcome, 'taps a node');
+      expect(result.status).toBe('flaky');
+      expect(result.attempts.map((attempt) => [attempt.status, attempt.error?.category])).toEqual([
+        ['failed', 'infrastructure'],
+        ['passed', undefined],
+      ]);
+      expect(outcome.exitCode).toBe(0);
+      assertValidReport(outcome.report);
+      project.cleanup();
+    },
+    60_000,
+  );
+
+  it(
+    'runs a serial group and a setup test once when init fails, whatever their retries',
+    async () => {
+      const fake = createFakeEngine({
+        state: true,
+        onInit: () => {
+          throw new Error('no device for you');
+        },
+      });
+      const { outcome, project } = await runProject(
+        {
+          'tests/auth.setup.e2e.ts': `import { test } from 'e2e';
+
+test.setup('capture session', { sessions: ['acct'] }, async ({ app, session }) => {
+  await app.open('/');
+  await session.save('acct');
+});
+`,
+          'tests/uses-session.e2e.ts': `import { test } from 'e2e';
+
+test('consumes session', { session: 'acct' }, async () => {});
+`,
+          'tests/serial-init-fails.e2e.ts': `import { test } from 'e2e';
+
+test.describe('wizard', { serial: true }, () => {
+  test('step 1', async () => {});
+  test('step 2', async () => {});
+});
+`,
+        },
+        { appUrl: APP_URL, config: engineConfig(fake.engine, { retries: 2 }) },
+      );
+      expect(outcome.exitCode).toBe(3);
+      expect(fake.stats().attemptsStarted).toBe(0);
+      const setup = resultByTitle(outcome, 'capture session');
+      expect(setup.attempts.map((attempt) => attempt.error?.category)).toEqual(['infrastructure']);
+      const group = outcome.report.run.serialGroups[0]!;
+      expect(group.attempts.map((attempt) => attempt.error?.category)).toEqual(['infrastructure']);
       project.cleanup();
     },
     60_000,
@@ -264,8 +335,7 @@ test.describe('wizard', { serial: true, retries: 2 }, () => {
       expect(resultByTitle(outcome, 'step 2').skip?.cause).toBe('serial-predecessor-failed');
       const group = outcome.report.run.serialGroups[0]!;
       expect(group.status).toBe('failed');
-      // Infrastructure failures are not retry-eligible: one attempt despite retries: 2.
-      expect(group.attempts).toHaveLength(1);
+      expect(group.attempts).toHaveLength(3);
       const attempt = group.attempts[0]!;
       expect(attempt.error?.phase).toBe('launch');
       expect(attempt.error?.category).toBe('infrastructure');
@@ -464,6 +534,48 @@ test.describe('wizard', { serial: true, retries: 1 }, () => {
     60_000,
   );
 
+  it.each([
+    {
+      name: 'the configured command',
+      reuseExisting: false,
+      says: ["check the target's app.command output and app.url", 'Set app.command.log if output is not captured'],
+    },
+    {
+      name: 'a process it may not have started under reuseExisting',
+      reuseExisting: true,
+      says: ['With reuseExisting the runner may use a process it did not start', 'app.command.log captures only a command the runner started'],
+    },
+  ])('points at $name when a managed app navigation is refused', async ({ reuseExisting, says }) => {
+    const port = await freePort();
+    const url = `http://127.0.0.1:${port}`;
+    const refused = createFakeEngine({
+      onNavigate() {
+        throw engineFailure('ENGINE_FAILURE', 'navigation failed: net::ERR_CONNECTION_REFUSED');
+      },
+    });
+    const { outcome, project } = await runProject({ 'tests/refused.e2e.ts': PASSING_TEST }, {
+      appUrl: url,
+      config: engineConfig(refused.engine, {
+        targets: [{ name: 'managed', engine: refused.engine,
+          app: { url, command: {
+            executable: process.execPath,
+            args: ['-e', `require('node:http').createServer((_request, response) => response.end('ready')).listen(${port}, '127.0.0.1');`],
+            shutdownTimeout: 1000,
+            ...(reuseExisting ? { reuseExisting } : {}),
+          } },
+        }],
+      }),
+    });
+    try {
+      const error = resultByTitle(outcome, 'taps a node').attempts[0]?.error;
+      expect(error?.code).toBe('APP_UNREACHABLE');
+      for (const text of says) expect(error?.message).toContain(text);
+      expect(error?.message).not.toContain('give the target an app.command');
+    } finally {
+      project.cleanup();
+    }
+  }, 60_000);
+
   it(
     'maps a hung startAttempt to an infrastructure LAUNCH_TIMEOUT',
     async () => {
@@ -488,7 +600,7 @@ test.describe('wizard', { serial: true, retries: 1 }, () => {
   );
 
   it(
-    'a failing endAttempt marks cleanup failed with a secondary error but keeps the test passed',
+    'a failing endAttempt marks cleanup failed with a secondary error and exits 3 even though the test passed',
     async () => {
       const fake = createFakeEngine({
         onEndAttempt() {
@@ -504,7 +616,7 @@ test.describe('wizard', { serial: true, retries: 1 }, () => {
       const attempt = result.attempts[0]!;
       expect(attempt.cleanup).toBe('failed');
       expect(attempt.secondaryErrors.some((error) => error.phase === 'cleanup')).toBe(true);
-      expect(outcome.exitCode).toBe(0);
+      expect(outcome.exitCode).toBe(3);
       project.cleanup();
     },
     60_000,
@@ -563,15 +675,15 @@ test.describe('wizard', { serial: true, retries: 1 }, () => {
   it(
     'boots the same handle again after dispose when an in-process worker is retired for another target',
     async () => {
-      const fake = createFakeEngine();
+      const fake = createFakeEngine({ platform: 'web' });
       const { outcome, project } = await runProject(
         { 'tests/two-targets.e2e.ts': PASSING_TEST },
         {
           appUrl: APP_URL,
           config: engineConfig(fake.engine, {
             targets: [
-              { name: 'first', platform: 'web', engine: fake.engine, app: FAKE_APP },
-              { name: 'second', platform: 'web', engine: fake.engine, app: FAKE_APP },
+              { name: 'first', engine: fake.engine, app: FAKE_APP },
+              { name: 'second', engine: fake.engine, app: FAKE_APP },
             ],
           }),
         },
@@ -601,11 +713,111 @@ test('needs browser', async ({ app, browser }) => {
         { 'tests/no-browser.e2e.ts': file },
         { appUrl: APP_URL, config: engineConfig(fake.engine) },
       );
-      const result = resultByTitle(outcome, 'needs browser');
-      expect(result.status).toBe('failed');
-      expect(result.attempts[0]!.error?.code).toBe('UNSUPPORTED_CAPABILITY');
-      expect(result.attempts[0]!.error?.category).toBe('configuration');
-      expect(result.attempts[0]!.error?.message).toContain('has no "browser" fixture');
+      // Named in the test's parameter, so it is refused at collection, before the engine starts.
+      expect(outcome.report.run.errors.map(({ code, category, message }) => ({ code, category, message }))).toEqual([
+        {
+          code: 'COLLECTION_ERROR',
+          category: 'configuration',
+          message: expect.stringContaining('test "needs browser" names "browser": target "fake" has no "browser" fixture'),
+        },
+      ]);
+      expect(outcome.results).toEqual([]);
+      expect(fake.events).toEqual([]);
+      project.cleanup();
+    },
+    60_000,
+  );
+
+  it(
+    'a fixture that only another target has is undefined, so one test runs on every target',
+    async () => {
+      const plain = createFakeEngine({ platform: 'plain' });
+      const gadgets = createFakeEngine({ fixtures: true, isolation: 'worker', platform: 'gadgets' });
+      const file = `import { test } from 'e2e';
+
+test.beforeAll(async ({ platform, gadget }) => {
+  if ((platform === 'plain') !== (gadget === undefined)) throw new Error(\`beforeAll got the wrong gadget on \${platform}\`);
+});
+
+test('pokes the gadget where there is one', async ({ app, platform, gadget }) => {
+  await app.open('/');
+  if (platform === 'plain') {
+    if (gadget !== undefined) throw new Error('expected no gadget on the plain target');
+    return;
+  }
+  await gadget.poke('once');
+});
+
+const withStandIn = test.extend({
+  gadget: async ({ gadget }, use) => {
+    await use(gadget ?? 'stand-in');
+  },
+});
+
+withStandIn('an override runs where the target has no gadget', async ({ platform, gadget }) => {
+  if (platform === 'plain' && gadget !== 'stand-in') throw new Error('expected the stand-in on the plain target');
+  if (platform === 'gadgets' && gadget === 'stand-in') throw new Error('expected the engine gadget');
+});
+`;
+      const { outcome, project } = await runProject(
+        { 'tests/across.e2e.ts': file },
+        {
+          appUrl: APP_URL,
+          config: {
+            targets: [
+              { name: 'plain', engine: plain.engine, app: FAKE_APP },
+              { name: 'gadgets', engine: gadgets.engine, app: FAKE_APP },
+            ],
+          },
+        },
+      );
+      expect(outcome.report.run.errors).toEqual([]);
+      expect(outcome.results.map((result) => `${result.target.name}: ${result.test.title}: ${result.status}`).toSorted()).toEqual([
+        'gadgets: an override runs where the target has no gadget: passed',
+        'gadgets: pokes the gadget where there is one: passed',
+        'plain: an override runs where the target has no gadget: passed',
+        'plain: pokes the gadget where there is one: passed',
+      ]);
+      expect(gadgets.fixtureCalls).toEqual(['poke:once']);
+      assertValidReport(outcome.report);
+      project.cleanup();
+    },
+    60_000,
+  );
+
+  it.each(['attempt', 'worker'] as const)(
+    'a fixture that only other targets have is a test fixture if any of them has it as one, so a suite hook can\'t name it (%s-isolated engine listed first)',
+    async (first) => {
+      const plain = createFakeEngine({ platform: 'plain' });
+      const gadgets = createFakeEngine({ fixtures: true, platform: 'gadgets' });
+      const workerGadgets = createFakeEngine({ fixtures: true, isolation: 'worker', platform: 'worker-gadgets' });
+      const gadgetTargets = [
+        { name: 'gadgets', engine: gadgets.engine, app: FAKE_APP },
+        { name: 'worker-gadgets', engine: workerGadgets.engine, app: FAKE_APP },
+      ];
+      const file = `import { test } from 'e2e';
+
+test.beforeAll(async ({ gadget }) => {
+  void gadget;
+});
+
+test('runs', async () => {});
+`;
+      const { outcome, project } = await runProject(
+        { 'tests/hook.e2e.ts': file },
+        {
+          appUrl: APP_URL,
+          config: {
+            targets: [
+              { name: 'plain', engine: plain.engine, app: FAKE_APP },
+              ...(first === 'attempt' ? gadgetTargets : gadgetTargets.toReversed()),
+            ],
+          },
+        },
+      );
+      expect(outcome.report.run.errors.map(({ code }) => code)).toEqual(['COLLECTION_ERROR']);
+      expect(outcome.report.run.errors[0]?.message).toContain('beforeAll hook names "gadget", a test fixture on target "plain"');
+      expect(outcome.results).toEqual([]);
       project.cleanup();
     },
     60_000,
@@ -820,7 +1032,7 @@ test('asserts after a degraded pixel request', async ({ app, agent }) => {
       const fake = createFakeEngine();
       const { outcome, project } = await runProject(
         { 'tests/artifact.e2e.ts': PASSING_TEST },
-        { appUrl: APP_URL, config: { targets: [{ name: 'fake', platform: 'fake', engine: fake.engine, video: 'on' }] } },
+        { appUrl: APP_URL, config: { targets: [{ name: 'fake', engine: fake.engine, video: 'on' }] } },
       );
       expect(outcome.status).toBe('error');
       expect(fake.stats().attemptsStarted).toBe(0);
@@ -876,8 +1088,7 @@ test('consumes session', { session: 'acct' }, async ({ app }) => {
       const fake = createFakeEngine({ fixtures: true });
       const file = `import { test, expect } from 'e2e';
 
-test('drives the gadget', async (fixtures) => {
-  const gadget = (fixtures as any).gadget;
+test('drives the gadget', async ({ gadget }) => {
   await gadget.poke('once');
   await gadget.knobs.turn('volume');
   if (gadget.describe() !== 'gadget on fake') throw new Error('accessor was wrapped');
@@ -895,8 +1106,16 @@ test('drives the gadget', async (fixtures) => {
   await expect(gadget).toBePoked(1);
 });
 
-test('bounds a hanging fixture call', async (fixtures) => {
-  await (fixtures as any).gadget.hang({ timeout: 200 });
+test('bounds a hanging fixture call', async ({ gadget }) => {
+  await gadget.hang({ timeout: 200 });
+});
+
+test('waits for the test deadline with timeout 0', { timeout: 3_000 }, async ({ gadget }) => {
+  await gadget.hang({ timeout: 0 });
+});
+
+test('refuses a negative timeout', async ({ gadget }) => {
+  await gadget.hang({ timeout: -1 });
 });
 `;
       const { outcome, project } = await runProject(
@@ -925,29 +1144,11 @@ test('bounds a hanging fixture call', async (fixtures) => {
       expect(hangs.status).toBe('failed');
       expect(hangs.attempts[0]!.error?.code).toBe('ACTION_FAILED');
       expect(hangs.attempts[0]!.error?.message).toContain('gadget.hang exceeded its timeout of 200ms');
+      const unbounded = resultByTitle(outcome, 'waits for the test deadline with timeout 0');
+      expect(unbounded.attempts[0]!.error?.code).toBe('TEST_TIMEOUT');
+      const negative = resultByTitle(outcome, 'refuses a negative timeout');
+      expect(negative.attempts[0]!.error?.code).toBe('INVALID_ARGUMENT');
       assertValidReport(outcome.report);
-      project.cleanup();
-    },
-    60_000,
-  );
-
-  it(
-    'gates requires against the declared capability set at selection',
-    async () => {
-      const fake = createFakeEngine({ fixtures: true });
-      const file = `import { test } from 'e2e';
-
-test('needs gadget', { requires: ['gadget'] }, async () => {});
-test('needs web', { requires: ['web'] }, async () => {});
-`;
-      const { outcome, project } = await runProject(
-        { 'tests/requires.e2e.ts': file },
-        { appUrl: APP_URL, config: engineConfig(fake.engine) },
-      );
-      expect(resultByTitle(outcome, 'needs gadget').status).toBe('passed');
-      const web = resultByTitle(outcome, 'needs web');
-      expect(web.status).toBe('skipped');
-      expect(web.skip?.cause).toBe('capability-unavailable');
       project.cleanup();
     },
     60_000,
@@ -1029,7 +1230,7 @@ test('fails on purpose', async ({ app }) => {
 
   /** A config that sets no recording, so `--video` is the only one asking. */
   const plainConfig = (fake: FakeEngineHandle): Partial<E2EConfig> => ({
-    targets: [{ name: 'fake', platform: 'fake', engine: fake.engine, app: FAKE_APP }],
+    targets: [{ name: 'fake', engine: fake.engine, app: FAKE_APP }],
   });
 
   it(
@@ -1076,6 +1277,34 @@ test('fails on purpose', async ({ app }) => {
       expect(fake.operations.map((op) => op.method)).toEqual(
         expect.arrayContaining(['artifacts.startVideo', 'artifacts.stopVideo']),
       );
+      project.cleanup();
+    },
+    60_000,
+  );
+
+  it(
+    'a required video that fails to stop fails cleanup and exits 3 even though the test passed (#1231)',
+    async () => {
+      const fake = createFakeEngine({
+        video: true,
+        onStopVideo() {
+          throw new Error('video finalization exploded');
+        },
+      });
+      const { outcome, project } = await runProject(
+        { 'tests/video.e2e.ts': PASSING_TEST },
+        { appUrl: APP_URL, config: plainConfig(fake), runOptions: { video: 'on' } },
+      );
+      const result = resultByTitle(outcome, 'taps a node');
+      expect(result.status).toBe('passed');
+      const attempt = result.attempts[0]!;
+      expect(attempt.cleanup).toBe('failed');
+      expect(attempt.secondaryErrors.some((error) => error.phase === 'cleanup')).toBe(true);
+      expect(attempt.secondaryErrors.find((error) => error.phase === 'cleanup')?.message).toContain(
+        'video finalization exploded',
+      );
+      expect(outcome.exitCode).toBe(3);
+      assertValidReport(outcome.report);
       project.cleanup();
     },
     60_000,
@@ -1170,7 +1399,7 @@ test('follows the run', async ({ app }) => {
       const targeted = createFakeEngine({ video: true });
       const byTarget = await runProject(
         { 'tests/video.e2e.ts': PASSING_TEST },
-        { appUrl: APP_URL, config: { targets: [{ name: 'fake', platform: 'fake', engine: targeted.engine, video: 'off' }], video: 'on' } },
+        { appUrl: APP_URL, config: { targets: [{ name: 'fake', engine: targeted.engine, video: 'off' }], video: 'on' } },
       );
       expect(videosOf(byTarget.outcome, 'taps a node')).toEqual([]);
       byTarget.project.cleanup();
@@ -1202,7 +1431,7 @@ test.describe('checkout', () => {
       const targeted = createFakeEngine({ artifacts: true });
       const byTarget = await runProject(
         { 'tests/video.e2e.ts': PASSING_TEST },
-        { appUrl: APP_URL, config: { targets: [{ name: 'fake', platform: 'fake', engine: targeted.engine, video: 'retain-on-failure' }] } },
+        { appUrl: APP_URL, config: { targets: [{ name: 'fake', engine: targeted.engine, video: 'retain-on-failure' }] } },
       );
       expect(byTarget.outcome.report.run.errors.find((error) => error.code === 'UNSUPPORTED_ARTIFACT')?.message).toBe(
         "target \"fake\" (engine fake) cannot record video, and the target sets video: 'retain-on-failure'",

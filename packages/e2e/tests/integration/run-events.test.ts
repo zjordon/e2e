@@ -17,8 +17,8 @@ import {
   type FixtureProject,
   type RunOutcome,
 } from '../helpers/run-project.ts';
-import type { StepExecutor } from '../../src/agent/executor.ts';
-import type { RunEvent } from '../../src/run/events.ts';
+import type { StepExecutor } from '@e2e-dev/core/lib/agent/executor';
+import type { RunEvent, RunEventOf } from '../../src/run/events.ts';
 
 const SUITE = `import { test, expect } from 'e2e';
 
@@ -79,10 +79,14 @@ describe('run events', () => {
     expect(outcome.exitCode).toBe(0);
     const types = events.map((event) => event.type);
     expect(types[0]).toBe('run-started');
-    // Between the header and the plan there are only setup steps (collection,
+    // Between the header and the collected tests there are only setup steps (collection,
     // each target's prepare) and the notices they narrate.
+    // The deprecated `plan` still comes, right before `collected`, with its counts.
     const planIndex = types.indexOf('plan');
     expect(planIndex).toBeGreaterThan(0);
+    expect(types[planIndex + 1]).toBe('collected');
+    const { total, files } = events[planIndex + 1] as RunEventOf<'collected'>;
+    expect(events[planIndex]).toMatchObject({ type: 'plan', total, files });
     expect(types.slice(1, planIndex).filter((type) => type !== 'setup' && type !== 'notice')).toEqual([]);
     expect(types.slice(1, planIndex)).toContain('setup');
     expect(types.at(-1)).toBe('run-finished');
@@ -90,13 +94,66 @@ describe('run events', () => {
     expect(types.indexOf('step')).toBeLessThan(types.indexOf('test-finished'));
   });
 
-  it('starts the run clock with the plan', () => {
+  it('lists every test before the first one starts, and names the line each step was called from', () => {
+    const collected = events.find((event) => event.type === 'collected')!;
+    expect(collected).toMatchObject({
+      total: 1,
+      repeatEach: 1,
+      files: [{ file: 'tests/events.e2e.ts', tests: 1 }],
+      tests: [
+        {
+          testId: outcome.report.run.results[0]!.testId,
+          agent: 'default',
+          file: 'tests/events.e2e.ts',
+          kind: 'test',
+          title: 'increments once',
+          titlePath: ['increments once'],
+          tags: [],
+          source: outcome.report.run.results[0]!.source,
+          disposition: 'run',
+        },
+      ],
+    });
+    expect(collected.seq).toBeLessThan(events.find((event) => event.type === 'test-started')!.seq);
+    // The same call sites the report's step records keep.
+    const started = events.flatMap((event) => (event.type === 'step' && event.progress.phase === 'start' ? [event.progress] : []));
+    const recorded = outcome.report.run.results[0]!.attempts[0]!.steps;
+    expect(started.map((progress) => progress.source)).toEqual(recorded.map((step) => step.source));
+    expect(started.every((progress) => progress.source?.file === 'tests/events.e2e.ts')).toBe(true);
+    expect(started).toHaveLength(3);
+  });
+
+  it('lists a repeated test once, with how many times it runs', async () => {
+    const repeated: RunEvent[] = [];
+    const again = await runExisting(project, {
+      appUrl: app.url,
+      config: { tests: 'tests/**/*.e2e.ts', reporters: [], agents: { default: { executor: oneTapExecutor } }, cache: 'off' as const },
+      runOptions: { repeatEach: 2, onEvent: (event) => void repeated.push(event) },
+    });
+    expect(again.exitCode).toBe(0);
+    const collected = repeated.find((event) => event.type === 'collected')!;
+    expect(collected).toMatchObject({ total: 2, repeatEach: 2, files: [{ tests: 2 }] });
+    expect(collected.type === 'collected' && collected.tests).toHaveLength(1);
+    expect(repeated.filter((event) => event.type === 'test-started')).toHaveLength(2);
+  }, 120_000);
+
+  it('starts the run clock with the collected tests', () => {
     // Collection and engine provisioning happen between run-started and
-    // plan; the report's span begins with the plan, not the launch.
+    // collected; the report's span begins there, not at the launch.
     const at = (type: RunEvent['type']) => Date.parse(events.find((event) => event.type === type)!.at);
     const startedAt = Date.parse(outcome.report.run.startedAt);
     expect(startedAt).toBeGreaterThanOrEqual(at('run-started'));
-    expect(startedAt).toBeLessThanOrEqual(at('plan'));
+    expect(startedAt).toBeLessThanOrEqual(at('collected'));
+  });
+
+  it('describes the runner, machine, and checkout on run-started as the report does', () => {
+    const started = events[0] as RunEventOf<'run-started'>;
+    const { runner, environment, git } = outcome.report.run;
+    expect(started.runner).toEqual(runner);
+    expect(started.environment).toEqual({ os: environment.os, arch: environment.arch, runtime: environment.runtime });
+    expect(started.git).toEqual(git);
+    expect(started.ci).toEqual(outcome.report.run.ci);
+    expect(started).not.toHaveProperty('shard');
   });
 
   it('stamps a strictly increasing seq', () => {
@@ -212,6 +269,21 @@ test.describe('group', { serial: true, retries: 1 }, () => {
         ...group.attempts.flatMap((attempt) => attempt.members.flatMap((member) =>
           member.steps.map((step) => ({ attempt, step, testId: member.testId })))),
       ];
+      // Each ordinary attempt brackets itself before its test finishes; serial members report through serial-group.
+      const attemptEvents = events.filter((event) => event.type === 'attempt-started' || event.type === 'attempt-finished');
+      expect(attemptEvents.map((event) => [event.type, event.testId, event.type === 'attempt-started' ? event.index : event.attempt.index])).toEqual([
+        ['attempt-started', ordinary.testId, 0],
+        ['attempt-finished', ordinary.testId, 0],
+        ['attempt-started', ordinary.testId, 1],
+        ['attempt-finished', ordinary.testId, 1],
+      ]);
+      // Each carries the outcome test-finished later holds for the same attempt.
+      const ordinaryFinished = events.findIndex((event) => event.type === 'test-finished' && event.result.test.id === ordinary.testId);
+      expect(events.indexOf(attemptEvents.at(-1)!)).toBeLessThan(ordinaryFinished);
+      const { result } = events[ordinaryFinished] as RunEventOf<'test-finished'>;
+      const finishedAttempts = attemptEvents.flatMap((event) => event.type === 'attempt-finished' ? [event.attempt] : []);
+      expect(finishedAttempts).toEqual(result.attempts.map(({ id, index, status, startedAt, durationMs, error }) =>
+        ({ id, index, status, startedAt, durationMs, ...(error === undefined ? {} : { error }) })));
       const stepEvents = events.filter((event) => event.type === 'step');
       expect(stepEvents.filter((event) => event.progress.phase === 'start')).toHaveLength(records.length);
       expect(stepEvents.filter((event) => event.progress.phase === 'end')).toHaveLength(records.length);
@@ -357,7 +429,7 @@ test.describe('shared', { serial: true }, () => {
       expect(finished.status).toBe('passed');
       expect(finished.reportPath).toBe(outcome.reportPath);
       const written = stderr.mock.calls.map((call) => String(call[0])).join('');
-      expect(written).toContain('e2e: reporter "junit" failed:');
+      expect(written).toContain('e2e: reporter "junit" could not write');
     } finally {
       vi.restoreAllMocks();
       project.cleanup();

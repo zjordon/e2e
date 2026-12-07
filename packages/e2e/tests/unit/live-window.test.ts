@@ -10,7 +10,7 @@ import { describe, expect, it } from 'vitest';
 import { fitColumns, visibleWidth } from '../../src/report/format.ts';
 import { ExploreView } from '../../src/report/list-explore.ts';
 import type { ShownEvent } from '../../src/report/list-model.ts';
-import { eventLine, stepLabel } from '../../src/report/list-steps.ts';
+import { eventLine, quotedLabel } from '../../src/report/list-steps.ts';
 import { LiveWindow } from '../../src/report/live-window.ts';
 
 // eslint-disable-next-line no-control-regex
@@ -52,6 +52,29 @@ function shown(payload: string): string {
 }
 
 describe('LiveWindow', () => {
+  it('keeps multiline titles on one physical row when repainting', () => {
+    const restore = withTerminalSize({ rows: 40, columns: 80 });
+    try {
+      const payloads: string[] = [];
+      const window = new LiveWindow((text) => payloads.push(text), () => ['first\nsecond']);
+      window.start();
+      window.redraw();
+      window.stop();
+      expect(shown(payloads[0]!)).toBe('first second');
+      expect(payloads[1]).toContain('\u001b[1A');
+      expect(payloads[1]!.split('\n')).toHaveLength(2);
+    } finally {
+      restore();
+    }
+  });
+
+  it('normalizes CRLF and CR without removing colors or exceeding the row width', () => {
+    expect(shown(paint(['first\r\nsecond\rthird'], 80))).toBe('first second third');
+    const painted = paint(['\u001b[31mfirst\nsecond\u001b[0m'], 10);
+    expect(painted).toContain('\u001b[31m');
+    expect(shown(painted)).toBe('first se…');
+  });
+
   it('never cuts a line inside a code point', () => {
     const payload = paint(['abc\u{1F600}def'], 6);
     // A lone surrogate is the one thing encodeURIComponent refuses.
@@ -148,19 +171,19 @@ describe('fitColumns', () => {
 
 const pc = picocolors.createColors(false);
 
-describe('stepLabel', () => {
+describe('quotedLabel', () => {
   it('spends its 72-column budget in columns, so a CJK label keeps half the glyphs an ASCII one does', () => {
-    expect(stepLabel('a'.repeat(72))).toBe(`"${'a'.repeat(72)}"`);
-    expect(stepLabel('日'.repeat(36))).toBe(`"${'日'.repeat(36)}"`);
-    const clipped = stepLabel('日'.repeat(40));
+    expect(quotedLabel('a'.repeat(72))).toBe(`"${'a'.repeat(72)}"`);
+    expect(quotedLabel('日'.repeat(36))).toBe(`"${'日'.repeat(36)}"`);
+    const clipped = quotedLabel('日'.repeat(40));
     expect(clipped).toBe(`"${'日'.repeat(35)}…"`);
     expect(visibleWidth(clipped)).toBe(73);
   });
 
   it('clips to a row budget by column, never under 24 columns', () => {
-    expect(stepLabel('日'.repeat(30), 40)).toBe(`"${'日'.repeat(19)}…"`);
-    expect(stepLabel('日'.repeat(30), 10)).toBe(`"${'日'.repeat(11)}…"`);
-    expect(visibleWidth(stepLabel('日'.repeat(30), 10))).toBe(25);
+    expect(quotedLabel('日'.repeat(30), 40)).toBe(`"${'日'.repeat(19)}…"`);
+    expect(quotedLabel('日'.repeat(30), 10)).toBe(`"${'日'.repeat(11)}…"`);
+    expect(visibleWidth(quotedLabel('日'.repeat(30), 10))).toBe(25);
   });
 });
 
@@ -188,6 +211,20 @@ describe('ExploreView', () => {
     expect(header).toBe(` ❯ |web| Exploring  ${'日'.repeat(19)}…`);
     expect(visibleWidth(header)).toBe(59);
     expect(view.header('|web|', 'Exploring')).toBe(` ❯ |web| Exploring  ${'日'.repeat(50)}`);
+  });
+
+  it('counts a finding on the step it was reported in, also when it arrives after that step ended', () => {
+    const view = new ExploreView(pc, { goal: 'checkout', budgets }, () => 0);
+    const step = (index: number) => ({ index, title: `Step ${index}`, instruction: 'go' });
+    const finished = (index: number) => ({ ...step(index), status: 'exhausted' as const, startedAt: '2026-01-01T00:00:00.000Z', durationMs: 1_000 });
+    const finding = { id: 'f', index: 0, step: 1, kind: 'issue' as const, severity: 4 as const, title: 'Total shows $0.00', expected: 'a total', actual: '$0.00', reproduction: ['open the cart'], reportedAt: '2026-01-01T00:00:01.000Z' };
+    view.progress({ phase: 'step-started', step: step(1) });
+    view.progress({ phase: 'step-finished', step: finished(1) });
+    view.progress({ phase: 'step-started', step: step(2) });
+    view.progress({ phase: 'finding', finding });
+    view.progress({ phase: 'step-finished', step: finished(2) });
+    expect(view.lastStep?.findings).toBe(0);
+    expect(view.record('|web|', true).join('\n')).toMatch(/Step 1 .*1 finding/);
   });
 
   it('clips a failed step\u2019s CJK summary to the terminal width in columns', () => {

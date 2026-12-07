@@ -81,6 +81,15 @@ describe('writeTracePages', () => {
     expect(text).toContain('**ENGINE_FAILURE** in cleanup: the browser closed early');
   });
 
+  it('names a cache directory outside the project by its absolute path', async () => {
+    const root = project();
+    const dir = path.join(root, '.e2e', 'results');
+    const shared = path.join(project(), 'shared');
+    await writeTracePages(reportDocument({ status: 'failed', results: [failing] }), new Set([failing.id]), { projectRoot: root, resultsRoot: dir, cacheDir: shared });
+    const text = readFileSync(path.join(dir, 'checkout-applies-the-coupon-1a2b3c4d5e6f7a8b', 'trace.md'), 'utf8');
+    expect(text).toContain(`(\`${shared.split(path.sep).join('/')}/${ENTRY}.json\`)`);
+  });
+
   it('tells a traced passing result as its steps, with no failure to look at', async () => {
     const opened = reportResult({ id: 'f'.repeat(12), titlePath: ['opens'], status: 'passed', attempts: [reportAttempt({ status: 'passed', steps: [reportStep({ index: 0, api: 'app.open', label: '/' })] })] });
     const [page] = await pagesOf(opened);
@@ -132,6 +141,23 @@ describe('the steps on a trace page', () => {
       '✗ network error: `POST /api/coupon 500 Internal Server Error`',
     ]);
     expect(stepLines(page!.text, 2)).toEqual(['expect gave up after 50 reads in 5.0s: text "$10" (1 match) x50']);
+  });
+
+  it('say a replay that cache.strict stopped partway got no hand-off to the agent', async () => {
+    const step = reportStep({
+      index: 0,
+      kind: 'agent',
+      api: 'agent.act',
+      label: 'add the coupon',
+      status: 'failed',
+      cache: { mode: 'missed', reason: 'target-not-found', replayedActions: 1, totalActions: 2, entry: ENTRY },
+      error: reportError({ code: 'REPLAY_STALE', message: 'the replay stopped' }),
+      events: [],
+    });
+    const [page] = await pagesOf(reportResult({ id: 'cccccccc3strict000', status: 'failed', attempts: [reportAttempt({ status: 'failed', steps: [step] })] }));
+    expect(stepLines(page!.text, 1)[0]).toBe(
+      `cache: replayed 1 of 2 recorded actions, then stopped with no hand-off to the agent: a recorded target is not on the screen (\`.e2e/cache/${ENTRY}.json\`)`,
+    );
   });
 
   it('leave out a poll that passed on its first read, and name a failed action with its code', async () => {

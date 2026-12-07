@@ -1,7 +1,7 @@
 import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import { describe, expect, it } from 'vitest';
-import { defineEngine } from '../../src/engine/index.ts';
+import { defineEngine } from '@e2e-dev/core/lib/engine/index';
 import { judgment } from '../helpers/fake-model.ts';
 import { assertValidReport } from '../helpers/report-schema.ts';
 import { createProject, runExisting } from '../helpers/run-project.ts';
@@ -22,7 +22,7 @@ describe('reported model usage', () => {
     }));
     try {
       const outcome = await runExisting(project, { appUrl: 'http://127.0.0.1:4599', config: {
-        targets: [{ name: 'fake', platform: 'custom', engine: defineEngine({
+        targets: [{ name: 'fake', engine: defineEngine({ platform: 'custom',
           name: 'fake', version: '1', spiVersion: 1, observe: async () => snapshot([]),
         }) }], agents: { default: { model } }, cache: 'off',
       } });
@@ -48,7 +48,7 @@ describe('reported model usage', () => {
     }));
     try {
       const outcome = await runExisting(project, { appUrl: 'http://127.0.0.1:4599', config: {
-        targets: [{ name: 'fake', platform: 'custom', engine: defineEngine({
+        targets: [{ name: 'fake', engine: defineEngine({ platform: 'custom',
           name: 'fake', version: '1', spiVersion: 1, observe: async () => snapshot([]),
         }) }], agents: { default: { model } }, cache: 'off',
       } });

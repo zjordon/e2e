@@ -18,7 +18,7 @@ import {
   type FixtureProject,
   type RunOutcome,
 } from '../helpers/run-project.ts';
-import type { AiTraceDocument } from '../../src/internal/ai-trace.ts';
+import type { AiTraceDocument } from '@e2e-dev/core/lib/internal/ai-trace';
 
 const SUITE = `import { test, expect } from 'e2e';
 
@@ -132,7 +132,7 @@ import { web } from '@e2e-dev/web';
 import { installFakeLoopModel } from ${JSON.stringify(helper)};
 
 export default {
-  targets: [{ name: 'web', platform: 'web', engine: web(), app: { url: process.env.APP_URL! } }],
+  targets: [{ name: 'web', engine: web(), app: { url: process.env.APP_URL! } }],
   workers: 2,
   agents: { default: { model: installFakeLoopModel(${RESPONDER_SOURCE}) } },
 } satisfies E2EConfig;

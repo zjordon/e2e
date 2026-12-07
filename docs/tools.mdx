@@ -1,7 +1,8 @@
 ---
 title: Project tools
-description: Add tools for test APIs, data setup, and device operations.
-icon: "screwdriver-wrench"
+description: "Give the AI agent custom tools with defineTool, such as calls to your test API, data setup, and device operations, to use while it works on a goal."
+"og:image": "https://e2e.com/docs/images/og/tools.png?v=8747047102"
+"twitter:image": "https://e2e.com/docs/images/og/tools.png?v=8747047102"
 ---
 
 A project tool is an AI SDK tool that the agent can call during a goal, such
@@ -45,15 +46,55 @@ The agent can now seed a cart before it checks out:
 await agent.act('seed the cart with SKU {sku}, then check out', {
   params: { sku: 'SHIRT-BLUE-M' },
 });
+await expect(screen.getByText('Order confirmed')).toBeVisible();
 ```
 
+The agent reads at most 400 lines or 16 KiB of a tool's result and is told
+what was cut. A larger object result reaches it as JSON text cut at 16 KiB,
+unless the tool's `toModelOutput` renders it.
+
 <Note>
-The config load fails with `INVALID_CONFIG` for a tool named like a
-grammar verb (`tap`, `screenshot`) or a tool the harness adds:
-`complete_step`, `locate`, `start_recording`, `stop_recording`, or
-`report_finding`. It also fails for a value `defineTool` didn't build, and
-for `tools` on an entry with a custom `executor`.
+Avoid naming a custom tool after built-in actions (`tap`, `screenshot`,
+`complete_step`, `locate`, `run_code`, `test_lines`, `start_recording`,
+`stop_recording`, or `report_finding`), because reserved names fail config
+validation. Always wrap tools with `defineTool`, and don't combine an
+agent's `tools` with a custom `executor`.
 </Note>
+
+Keep secret values out of a tool's definition. The agent reads
+`<secret:name>` in place of a value in the tool's description and in the
+`description`, `title` and `$comment` texts of its input schema. The rest of
+the definition, such as the name, field names, allowed values and examples,
+is sent as written. See
+[Where redaction stops](/reference/security#where-redaction-stops).
+
+## Pass a tool to one call
+
+To offer a tool to a single step, pass it in the `tools` of that
+`agent.act` call. It's available from `e2e` 0.27.0:
+
+```ts
+await agent.act('seed the cart with SKU {sku}, then check out', {
+  params: { sku: 'SHIRT-BLUE-M' },
+  tools: { seedCart },
+});
+```
+
+The agent gets these tools beside the configured ones for that call only. A
+tool here replaces a configured tool of the same name, a
+[service factory](#use-a-service-from-a-tool) included. Pass `defineTool`
+values here, not factories: a test reads services from its `services`
+fixture. A custom executor must
+[declare `tools: true`](/executors#what-the-executor-handles) to take them.
+
+A value the agent types after a tool returned it, or failed with it, is
+not [replayed](/cache#limits-and-gaps): that part of the step runs live
+on every run. Releases before `e2e` 0.27.0 replay the recorded value, and
+a recording they made still does. To record the step again, delete its
+file under the [cache directory](/reference/config#cache), or its entry in
+a custom `cache.store`. `npx e2e cache clear` deletes every file in the
+directory. Pass a value that stays the same between runs in `params`
+instead.
 
 ## Declare what a tool does
 
@@ -62,8 +103,82 @@ for `tools` on an entry with a custom `executor`.
 | Annotation | Meaning |
 | --- | --- |
 | `mutates: true` | Changes state. The call takes a slot of the step's action budget before it runs, failed or not, and runs in order with the other actions. The [replay cache](/cache) can't replay it, so the agent runs that part of the step live. |
-| `mutates: false` | Read-only. Runs without an action slot and may observe the screen. |
+| `mutates: false` | Read-only. Runs without an action slot and may observe the screen or read node properties. |
 | `platforms: ['ios', 'android']` | Offers the tool only on those platforms. Omit it to offer the tool on every target. |
+
+## Use a service from a tool
+
+To call a [service](/services) from a tool, make the `tools` entry a function.
+It's available from `e2e` 0.27.0. The function receives your config's
+`services` and returns the tool:
+
+```ts title="e2e.config.ts"
+import { defineConfig } from 'e2e';
+import { defineTool } from 'e2e/agent';
+import { web } from '@e2e-dev/web';
+import { gateway, tool } from 'ai';
+import { z } from 'zod';
+import { email } from './services/email.ts';
+
+export default defineConfig({
+  services: { email },
+  targets: [{ engine: web(), app: { url: 'http://localhost:3000' } }],
+  agents: {
+    default: {
+      model: gateway('openai/gpt-6-luna-fast'),
+      tools: {
+        readInbox: ({ services }) =>
+          defineTool(
+            tool({
+              description: 'Read the subjects of emails sent to an address',
+              inputSchema: z.object({ address: z.string() }),
+              execute: async ({ address }) =>
+                (await services.email.received(address)).map((message) => message.subject),
+            }),
+            { mutates: false },
+          ),
+      },
+    },
+  },
+});
+```
+
+Return the `defineTool` value synchronously and call the service inside
+`execute`. e2e may call the function more than once, so don't start anything or
+keep state in it.
+
+A step that calls a tool that reads `services` replays from the
+[cache](/cache#limits-and-gaps) only up to that call, so the agent runs the tool
+live and reads fresh data, even with `mutates: false`. Under `cache.strict`,
+that call fails the step with `REPLAY_MISSING`, as any gap does.
+
+Return only what the step needs, such as the subjects rather than the whole emails.
+Configured secrets are redacted from tool results wherever they match, but
+other service data reaches the model as plain text.
+
+<Accordion title="Define the tool in its own file">
+  Type the parameter with `ServiceValues` from `e2e` so `defineConfig` checks
+  that your config starts the services the tool reads:
+
+  ```ts title="tools/inbox.ts"
+  import type { ServiceValues } from 'e2e';
+  import { defineTool } from 'e2e/agent';
+  import { tool } from 'ai';
+  import { z } from 'zod';
+  import type { email } from '../services/email.ts';
+
+  export const readInbox = ({ services }: { services: ServiceValues<{ email: typeof email }> }) =>
+    defineTool(
+      tool({
+        description: 'Read the subjects of emails sent to an address',
+        inputSchema: z.object({ address: z.string() }),
+        execute: async ({ address }) =>
+          (await services.email.received(address)).map((message) => message.subject),
+      }),
+      { mutates: false },
+    );
+  ```
+</Accordion>
 
 ## Observe from a tool
 
@@ -72,7 +187,6 @@ This example saves a masked screenshot as report evidence when pixels are
 available:
 
 ```ts
-import { randomUUID } from 'node:crypto';
 import { defineTool, getToolContext } from 'e2e/agent';
 import { tool } from 'ai';
 import { z } from 'zod';
@@ -88,7 +202,7 @@ const captureEvidence = defineTool(
       if (pixels === undefined) {
         return { withheld: observation.pixelsWithheld ?? 'UNSUPPORTED_CAPABILITY' };
       }
-      const id = await context.attachScreenshot(pixels, `evidence-${randomUUID()}`);
+      const id = await context.attachScreenshot(pixels, 'evidence');
       return { evidence: id };
     },
   }),
@@ -98,23 +212,61 @@ const captureEvidence = defineTool(
 
 - `observe()` returns a redacted text snapshot. `tree: true` adds the node
   tree and `pixels: true` a masked screenshot, under the built-in agent's
-  rules, so no pixels
-  [after a secret fill](/reference/security#screenshots-after-a-secret-fill).
+  rules.
 - In a `mutates: true` tool, `observe()` fails with `POLICY_DENIED`.
   Observe in a separate read-only tool.
 - `attachScreenshot(pixels, label)` adds the image to the step's artifacts
-  and returns its artifact id. A reused label overwrites the earlier image.
+  and returns its artifact id. A reused label gets a numbered file
+  (`evidence-2.png`).
+
+## Read a node's computed style
+
+In a read-only tool, use `context.read` to measure a listed node's rendered
+style on the web engine:
+
+```ts
+const context = getToolContext(executionOptions);
+await context.observe();
+const result = await context.read({ id: nodeId }, {
+  style: ['color', 'font-weight', 'visibility', 'opacity'],
+});
+return result.style;
+```
+
+Pass the node's ID from the newest observation. The result contains only
+requested properties, with secret values redacted as in the tree.
+Values use the browser's computed CSS format, such as `rgb(255, 0, 0)` for red.
+
+Request properties from the [computed-style allow-list](/reference/engine#rendered-node-properties).
+Custom properties, generated content, selectors, and page code are rejected.
+
+Reads use the step's deadline and run in order with observations and actions,
+without taking an action slot. They measure the current value on the original
+element, and do not refresh the observation or wait for a value to change.
+Computed `visibility` and `opacity` describe the element's CSS, not whether
+another element covers it or an ancestor makes it invisible.
+
+| Error | When |
+| --- | --- |
+| `POLICY_DENIED` | A `mutates: true` tool calls `read`, or the engine has no `readStyle` method, as with the mobile engine. |
+| `INVALID_ARGUMENT` | The options or property names are invalid. |
+| `LOCATOR_NOT_FOUND` | No semantic observation exists, the latest one does not list the ID, or the element detached. Observe again before reading. |
+| `STEP_TIMEOUT` | The read exhausted the step's remaining time, including an engine timeout at the deadline. Catching the read error cannot make the step pass. |
+
+Use `platforms` on a test to skip targets without style reads.
 
 ## Device toolkits
 
-`@e2e-dev/mobile` has a ready tool pack, `mobileTools`, with `open_app`,
-`swipe`, and `alert`. Spread it to add your own tools beside it:
+`@e2e-dev/mobile` has a ready tool pack, `mobileTools`, with `open_app`
+and `alert`. Spread it to add your own tools beside it:
 
 ```ts
 tools: { ...mobileTools(iphone, pixel), seedCart },
 ```
 
-See [Agent tools](/mobile#agent-tools) for the setup.
+See [Agent tools](/mobile#agent-tools) for the setup. A tool of your own
+that needs a raw driver session gets the running device's client from
+[`unstable_deviceSession`](/reference/mobile#unstable_devicesession).
 
 ## Next
 

@@ -323,6 +323,136 @@ const ROWS = `<!doctype html>
 </body>
 </html>`;
 
+/**
+ * Placeholders whose whitespace differs from the text a person reads: a
+ * doubled space, a trailing space, a line break, and characters a selector or
+ * a RegExp treats specially. A query string matches them after whitespace
+ * normalization, as every other engine compares them.
+ */
+const PLACEHOLDERS = `<!doctype html>
+<html>
+<head><title>Fixture Placeholders</title></head>
+<body>
+<h1>Placeholders</h1>
+<input data-testid="doubled" placeholder="Search  products">
+<input data-testid="lower" placeholder="search products">
+<input data-testid="search" placeholder="Search">
+<input data-testid="trailing" placeholder="Email ">
+<textarea data-testid="broken" placeholder="Line one
+Line two"></textarea>
+<input data-testid="quoted" placeholder="Say &quot;hi&quot; &gt;&gt; now">
+<input data-testid="special" placeholder="a/b (c) [d]*">
+<input data-testid="backslashes" placeholder="a\\\\&quot;b &#39;c\\\\&#39; d\\\\&#96;">
+<input data-testid="one-backslash" placeholder="a\\&quot;b &#39;c\\&#39; d\\&#96;">
+<input data-testid="adjacent-double" placeholder="Example: {&quot;name&quot;:&quot;&quot;}">
+<input data-testid="adjacent-single" placeholder="e.g. 5&#39; 10&#39;&#39;">
+<input data-testid="sharp-s" placeholder="PLZ / STRAẞE">
+<input data-testid="kelvin" placeholder="Scale &#x212A;">
+<input data-testid="deseret" placeholder="&#x10400;">
+<input data-testid="empty" placeholder="">
+<input data-testid="spaces" placeholder="   ">
+<input data-testid="long-spaces-x" placeholder="${' '.repeat(30_000)}x">
+</body>
+</html>`;
+
+/**
+ * Styled by the media features the browser reports, and recording what a
+ * script in the head read before first paint, so a test can tell an emulation
+ * the page loaded with from one applied after.
+ */
+const MEDIA = `<!doctype html>
+<html>
+<head>
+<title>Fixture Media</title>
+<style>
+  p { color: rgb(0, 0, 0); transition-property: opacity; transition-duration: 0.3s; }
+  @media (prefers-color-scheme: dark) { p { color: rgb(255, 255, 255); } }
+  @media (prefers-reduced-motion: reduce) { p { transition-duration: 0s; } }
+</style>
+<script>
+  window.atLoad = { dark: matchMedia('(prefers-color-scheme: dark)').matches, reduce: matchMedia('(prefers-reduced-motion: reduce)').matches };
+</script>
+</head>
+<body><p>media</p></body>
+</html>`;
+
+/**
+ * Time as the page reads it: the instant it loaded, a timer due a second
+ * after load, and an element far below the fold for scrolling and viewport
+ * reads under a paused clock.
+ */
+const CLOCK = `<!doctype html>
+<html>
+<head><title>Fixture Clock</title></head>
+<body style="margin:0">
+<output id="loaded"></output>
+<output id="timer">waiting</output>
+<div style="height:3000px"></div>
+<p id="footer">Footer</p>
+<script>
+document.getElementById('loaded').textContent = new Date().toISOString();
+setTimeout(() => { document.getElementById('timer').textContent = 'fired'; }, 1000);
+</script>
+</body>
+</html>`;
+
+/**
+ * A form for the screenshot caret test: light-DOM editables, a secure field,
+ * an editable inside a closed shadow root whose own stylesheet asks for a red
+ * caret, and an iframe holding one more input.
+ */
+const CARET = `<!doctype html>
+<html>
+<head><title>Fixture Caret</title></head>
+<body style="margin:0;background:#fff">
+<input id="plain" value="plain" style="width:120px;height:20px">
+<textarea id="notes" style="width:120px;height:40px">notes</textarea>
+<input id="secret" type="password" value="secret" style="width:120px;height:20px">
+<x-caret id="caret-host"></x-caret>
+<iframe id="framed-page" srcdoc='<input id="framed" value="framed" style="width:120px;height:20px;background:#fff">'></iframe>
+<script>
+  const root = document.getElementById('caret-host').attachShadow({ mode: 'closed' });
+  root.innerHTML = '<style>input { caret-color: rgb(255, 0, 0); }</style><input id="shadowed" value="shadow">';
+</script>
+</body>
+</html>`;
+
+/** A page whose policy blocks `<style>` elements, for the caret stylesheet test. */
+const CARET_CSP = `<!doctype html>
+<html>
+<head><title>Fixture Caret CSP</title><meta http-equiv="Content-Security-Policy" content="style-src 'none'"></head>
+<body><input id="plain" value="csp"></body>
+</html>`;
+
+/** A page a service worker caches at install and serves when the network fails. */
+const PWA = `<!doctype html>
+<html>
+<head><title>Fixture PWA</title></head>
+<body>
+<h1>PWA</h1>
+<script>
+  window.controlled = navigator.serviceWorker.register('/pwa-sw.js')
+    .then(() => navigator.serviceWorker.ready)
+    .then(() => navigator.serviceWorker.controller ?? new Promise((resolve) => {
+      navigator.serviceWorker.addEventListener('controllerchange', resolve, { once: true });
+    }))
+    .then(() => true);
+</script>
+</body>
+</html>`;
+
+/** Network first: the cached page answers only when the worker's own fetch fails. */
+const PWA_WORKER = `
+self.addEventListener('install', (event) => {
+  event.waitUntil(caches.open('pwa').then((cache) => cache.add('/pwa')).then(() => self.skipWaiting()));
+});
+self.addEventListener('activate', (event) => { event.waitUntil(self.clients.claim()); });
+self.addEventListener('fetch', (event) => {
+  event.respondWith(fetch(event.request).catch(() =>
+    caches.match(event.request).then((cached) => cached ?? Response.error())));
+});
+`;
+
 const PAGES: Readonly<Record<string, string>> = {
   '/': HOME,
   '/pointer': POINTER,
@@ -330,6 +460,8 @@ const PAGES: Readonly<Record<string, string>> = {
   '/closed-form': CLOSED_FORM,
   '/closed-order': CLOSED_ORDER,
   '/contents': CONTENTS,
+  '/caret': CARET,
+  '/caret-csp': CARET_CSP,
   '/closed-login': CLOSED_LOGIN,
   '/form': FORM,
   '/values': VALUES,
@@ -337,6 +469,10 @@ const PAGES: Readonly<Record<string, string>> = {
   '/state': STATE,
   '/twins': TWINS,
   '/rows': ROWS,
+  '/placeholders': PLACEHOLDERS,
+  '/media': MEDIA,
+  '/pwa': PWA,
+  '/clock': CLOCK,
 };
 
 /** Delay before `/slow` answers, long enough for a caller to cancel first. */
@@ -344,11 +480,14 @@ const SLOW_RESPONSE_MS = 5_000;
 
 export interface FixtureApp {
   readonly url: string;
+  /** Redirect responses by path: a request for a key answers `302` to its value. */
+  readonly redirects: Map<string, string>;
   close(): Promise<void>;
 }
 
 /** Starts the fixture on an ephemeral port and resolves once it is listening. */
 export function startFixtureApp(): Promise<FixtureApp> {
+  const redirects = new Map<string, string>();
   const server: Server = createServer((request, response) => {
     const url = new URL(request.url ?? '/', 'http://fixture.test');
     if (url.pathname === '/slow') {
@@ -362,6 +501,29 @@ export function startFixtureApp(): Promise<FixtureApp> {
     if (url.pathname === '/sw.js') {
       response.writeHead(200, { 'content-type': 'text/javascript; charset=utf-8' });
       response.end("self.addEventListener('fetch', () => {});");
+      return;
+    }
+    if (url.pathname === '/events') {
+      // An event stream that sends a tick every 50 ms until the client leaves.
+      response.writeHead(200, { 'content-type': 'text/event-stream', 'cache-control': 'no-store' });
+      const timer = setInterval(() => { response.write('data: tick\n\n'); }, 50);
+      request.on('close', () => clearInterval(timer));
+      return;
+    }
+    if (url.pathname === '/fresh') {
+      response.writeHead(200, { 'content-type': 'text/plain; charset=utf-8', 'cache-control': 'max-age=3600' });
+      response.end('fresh');
+      return;
+    }
+    if (url.pathname === '/pwa-sw.js') {
+      response.writeHead(200, { 'content-type': 'text/javascript; charset=utf-8' });
+      response.end(PWA_WORKER);
+      return;
+    }
+    const redirect = redirects.get(url.pathname);
+    if (redirect !== undefined) {
+      response.writeHead(302, { location: redirect });
+      response.end();
       return;
     }
     if (url.pathname === '/headers') {
@@ -398,6 +560,7 @@ export function startFixtureApp(): Promise<FixtureApp> {
       const { port } = server.address() as AddressInfo;
       resolve({
         url: `http://127.0.0.1:${String(port)}`,
+        redirects,
         close: () =>
           new Promise<void>((done) => {
             server.close(() => done());

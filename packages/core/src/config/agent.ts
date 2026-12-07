@@ -1,0 +1,599 @@
+/** Agent, model, and resource-limit resolution. */
+
+import { isPromise } from 'node:util/types';
+import { isStepExecutor, type StepExecutor } from '../agent/executor.ts';
+import { GRAMMAR_TOOL_NAMES, HARNESS_TOOL_NAMES } from '../agent/action-names.ts';
+import { AgentError } from '../agent/error.ts';
+import { INSTRUCTION_RESERVE, MIN_OBSERVATION_BYTES } from '../agent/observation-budget.ts';
+import { isDefinedTool } from '../agent/tool.ts';
+import { boundedInt, timerMs } from './validate.ts';
+import { ConfigurationError, errorMessage, TestError } from '../internal/errors.ts';
+import { didYouMean } from '../internal/suggest.ts';
+import type {
+  AgentConfig,
+  AgentTool,
+  AgentToolEntry,
+  AgentToolFactory,
+  ModelInstance,
+  ProviderOptions,
+  VisionMode,
+} from '../types.ts';
+
+/**
+ * Resolved model identity: a caller-supplied AI SDK model instance
+ * (`gateway('openai/gpt-6-luna-fast')`, `openrouter(...)`, `openai(...)`, any
+ * `LanguageModelV2+`) and the provider and id it reports. The instance owns
+ * its own transport and credentials; the runner constructs no model of its
+ * own and reads no model variable from the environment. Instances never cross
+ * a process boundary: workers re-resolve the config module and construct
+ * their own.
+ */
+export interface ResolvedModel {
+  readonly provider: string;
+  readonly id: string;
+  /**
+   * The instance, structurally typed. `asSdkLanguageModel` narrows it at the
+   * AI SDK boundary, so this module and the config types built on it name
+   * nothing from the optional `ai` peer.
+   */
+  readonly model: ModelInstance;
+}
+
+/** A resolved model as reports and diagnostics name it: the instance's `provider/model-id`. */
+export function modelLabel(model: Pick<ResolvedModel, 'provider' | 'id'>): string {
+  return `${model.provider}/${model.id}`;
+}
+
+export interface ResolvedAgentConfig {
+  /**
+   * The custom brain `agent.act()` dispatches to (`agents.<name>.executor`);
+   * undefined selects the built-in agent, built at fixture time from
+   * `system` and `tools`. Like model instances, an executor never crosses a
+   * process boundary: workers re-resolve the config module.
+   */
+  readonly executor: StepExecutor | undefined;
+  /** Undefined until a model is configured; acquiring `agent` then fails. */
+  readonly model: ResolvedModel | undefined;
+  /**
+   * The judgment tier's model: `judge`, or the executor's own judge, when one
+   * is configured (both set must agree), else `model`. Undefined only when no
+   * model is configured at all, so downstream code has one rule: judgments
+   * call `judge`.
+   */
+  readonly judge: ResolvedModel | undefined;
+  /** The built-in agent's guidance, appended to its execution rules; undefined with a custom executor. */
+  readonly system: string | undefined;
+  /**
+   * The built-in agent's project tools, validated; empty with a custom
+   * executor. A factory entry is called with the services by
+   * `resolveAgentTools`, which every consumer reads the tools through.
+   */
+  readonly tools: Readonly<Record<string, AgentToolEntry>>;
+  readonly maxSteps: number;
+  readonly maxModelCalls: number;
+  /** Deadline of one judgment-tier call (`assert`, `waitFor`, `extract`), in milliseconds. */
+  readonly judgmentTimeout: number;
+  readonly maxObservationBytes: number;
+  /** Input tokens one model request of this agent may carry; observations are clamped under it. */
+  readonly maxInputTokens: number;
+  readonly context: string | undefined;
+  /** Bytes this agent's `context` may take. */
+  readonly maxContextBytes: number;
+  /**
+   * Provider options sent with every model call, judgments included. This is
+   * how a reasoning model's effort is lowered project-wide; an executor that
+   * carries its own options keeps them.
+   */
+  readonly providerOptions: ProviderOptions | undefined;
+}
+
+/**
+ * The run's resource ceilings, the report's `limits` block: the per-agent
+ * ones at the largest any configured agent may use, the rest the runner's
+ * fixed internal limits.
+ */
+export interface ResolvedLimits {
+  readonly maxAgentContextBytes: number;
+  readonly maxLedgerBytes: number;
+  readonly maxObservationBytes: number;
+  readonly maxEventsPerStep: number;
+  readonly maxModelTokensPerCall: number;
+}
+
+const AGENT_KEYS = [
+  'model',
+  'judge',
+  'system',
+  'context',
+  'tools',
+  'executor',
+  'maxSteps',
+  'maxModelCalls',
+  'judgmentTimeout',
+  'maxObservationBytes',
+  'maxInputTokens',
+  'maxContextBytes',
+  'providerOptions',
+] as const;
+
+const AGENT_KEY_SET: ReadonlySet<string> = new Set(AGENT_KEYS);
+
+/** Agent keys this runner used to accept, each mapped to what replaces it. */
+const REMOVED_AGENT_KEYS: ReadonlyMap<string, string> = new Map([
+  ['timeout', 'use judgmentTimeout, the deadline of one assert, waitFor, or extract call'],
+  ['maxTurns', 'use maxModelCalls, the model requests one agent call may make'],
+  ['maxModelTokensPerCall', 'use maxInputTokens'],
+  ['limits', 'set maxInputTokens and maxContextBytes on the agent; the runner fixes the other limits'],
+  ['maxAgentContextBytes', 'use maxContextBytes'],
+]);
+
+/** The keys only the built-in agent reads; a custom executor brings its own. */
+const BUILT_IN_ONLY_KEYS = ['system', 'tools'] as const;
+
+/** The shape an agents entry takes, for messages that point at it. */
+const AGENT_SHAPE = '{ model, judge, system, context, tools, maxSteps, maxModelCalls, ... }';
+
+/**
+ * Default observation byte budget. A quarter mebibyte of tree is already tens
+ * of thousands of tokens on every act turn; the per-call token ceiling clamps
+ * a dense screen below it.
+ */
+const DEFAULT_OBSERVATION_BYTES = 262_144;
+
+/** Default per-request input token ceiling; `maxInputTokens` moves it per agent. */
+const DEFAULT_INPUT_TOKENS = 64_000;
+
+/** Default byte ceiling of an agent's `context`; `maxContextBytes` moves it per agent. */
+const DEFAULT_CONTEXT_BYTES = 16_384;
+const MIN_CONTEXT_BYTES = 1_024;
+/** The report schema's ceiling for `limits.maxAgentContextBytes`. */
+const MAX_CONTEXT_BYTES = 65_536;
+/** The prior-step ledger an act step reads, in bytes. */
+const MAX_LEDGER_BYTES = 8_192;
+/** Events recorded per step; later ones are dropped. */
+const MAX_EVENTS_PER_STEP = 1_000;
+
+/**
+ * Default judgment budget: one observation and one or two model calls. The
+ * agent's own knob, deliberately apart from `actionTimeout`, so a slow judge
+ * never inflates the engine's per-operation budget.
+ */
+const DEFAULT_JUDGMENT_TIMEOUT_MS = 30_000;
+
+/** The limits of a run no agent config has shaped: every value at its default. */
+export const DEFAULT_LIMITS: ResolvedLimits = {
+  maxAgentContextBytes: DEFAULT_CONTEXT_BYTES,
+  maxLedgerBytes: MAX_LEDGER_BYTES,
+  maxObservationBytes: DEFAULT_OBSERVATION_BYTES,
+  maxEventsPerStep: MAX_EVENTS_PER_STEP,
+  maxModelTokensPerCall: DEFAULT_INPUT_TOKENS,
+};
+
+/**
+ * The run's limits over its configured agents. A pinned agent's calls are
+ * bounded by its own values, so the run-level number is the largest any
+ * agent may use: the report must not read lower than what a step could
+ * actually send.
+ */
+export function runLimits(agents: Iterable<ResolvedAgentConfig>): ResolvedLimits {
+  const all = [...agents];
+  if (all.length === 0) return DEFAULT_LIMITS;
+  return {
+    ...DEFAULT_LIMITS,
+    maxAgentContextBytes: Math.max(...all.map((agent) => agent.maxContextBytes)),
+    maxObservationBytes: Math.max(...all.map((agent) => agent.maxObservationBytes)),
+    maxModelTokensPerCall: Math.max(...all.map((agent) => agent.maxInputTokens)),
+  };
+}
+
+/**
+ * Resolves one `agents` entry. Every entry starts from the built-in defaults:
+ * nothing is inherited from another agent, `default` included.
+ */
+export function resolveAgentConfig(
+  value: AgentConfig | undefined,
+  label: string,
+  options: { readonly allowToolFactories: false },
+): ResolvedAgentConfig & { readonly tools: Readonly<Record<string, AgentTool>> };
+export function resolveAgentConfig(value: AgentConfig | undefined, label?: string, options?: { readonly allowToolFactories?: boolean }): ResolvedAgentConfig;
+export function resolveAgentConfig(
+  value: AgentConfig | undefined,
+  /** The config path of this agent in diagnostics: `agents.default`, `agents.ux`. */
+  label = 'agents.default',
+  /** Whether a tool may be a factory; false where no services run for one to read. */
+  { allowToolFactories = true }: { readonly allowToolFactories?: boolean } = {},
+): ResolvedAgentConfig {
+  const agent = checkAgentShape(value, label);
+  let executor: StepExecutor | undefined;
+  if (agent?.executor !== undefined) {
+    executor = checkExecutor(agent.executor, `${label}.executor`);
+    for (const key of BUILT_IN_ONLY_KEYS) {
+      if (agent[key] === undefined) continue;
+      throw new ConfigurationError(
+        'INVALID_CONFIG',
+        `${label}.${key} is an option of the built-in agent, and ${label}.executor replaces it: a custom executor brings its own ${key === 'system' ? 'prompt' : 'tools'}; drop ${key} or drop executor`,
+      );
+    }
+  }
+
+  const maxSteps = boundedInt(agent?.maxSteps, `${label}.maxSteps`, 1, 100) ?? 25;
+  const maxModelCalls = boundedInt(agent?.maxModelCalls, `${label}.maxModelCalls`, 1, 100) ?? 25;
+  const judgmentTimeout =
+    timerMs(agent?.judgmentTimeout, `${label}.judgmentTimeout`) ?? DEFAULT_JUDGMENT_TIMEOUT_MS;
+  const maxObservationBytes =
+    boundedInt(agent?.maxObservationBytes, `${label}.maxObservationBytes`, 1_024, 16_777_216) ??
+    DEFAULT_OBSERVATION_BYTES;
+  const maxInputTokens =
+    boundedInt(agent?.maxInputTokens, `${label}.maxInputTokens`, 1, 1_000_000) ?? DEFAULT_INPUT_TOKENS;
+  const maxContextBytes =
+    boundedInt(agent?.maxContextBytes, `${label}.maxContextBytes`, MIN_CONTEXT_BYTES, MAX_CONTEXT_BYTES) ?? DEFAULT_CONTEXT_BYTES;
+
+  const model = resolveCanonicalModel(agent?.model, executor?.model, label, 'model');
+  return {
+    executor,
+    model,
+    judge: resolveCanonicalModel(agent?.judge, executor?.judge, label, 'judge') ?? model,
+    system: resolveSystem(agent?.system, label),
+    tools: resolveTools(agent?.tools, label, (message) => new ConfigurationError('INVALID_CONFIG', message), allowToolFactories),
+    maxSteps,
+    maxModelCalls,
+    judgmentTimeout,
+    maxObservationBytes,
+    maxInputTokens,
+    context: validateContext(agent?.context, { maxContextBytes, maxInputTokens }, label),
+    maxContextBytes,
+    providerOptions: resolveProviderOptions(agent?.providerOptions, label),
+  };
+}
+
+/**
+ * The entry as a plain options object, or a diagnostic naming the shape it
+ * should have: a bare executor goes under `executor`, and a removed key
+ * names its replacement.
+ */
+function checkAgentShape(value: unknown, label: string): AgentConfig | undefined {
+  if (value === undefined) return undefined;
+  if (isStepExecutor(value)) {
+    throw new ConfigurationError(
+      'INVALID_CONFIG',
+      `${label} is a StepExecutor (${JSON.stringify(value.name)}); an agents entry is an options object now, so pass it as ${label}: { executor, model, ... }`,
+    );
+  }
+  if (looksLikeModel(value)) {
+    const { provider, modelId } = value as { provider?: unknown; modelId: string };
+    const named = typeof provider === 'string' ? `${provider}/${modelId}` : modelId;
+    throw new ConfigurationError(
+      'INVALID_CONFIG',
+      `${label} is a model instance (${named}); an agents entry is an options object, so write ${label}: { model: ... } with it`,
+    );
+  }
+  if (!isPlainObject(value)) {
+    throw new ConfigurationError('INVALID_CONFIG', `${label} must be an options object: ${label}: ${AGENT_SHAPE}`);
+  }
+  for (const key of Object.keys(value)) {
+    const removed = REMOVED_AGENT_KEYS.get(key);
+    if (removed !== undefined) {
+      throw new ConfigurationError('INVALID_CONFIG', `${label}.${key} was removed: ${removed}`);
+    }
+    if (!AGENT_KEY_SET.has(key)) {
+      throw new ConfigurationError(
+        'INVALID_CONFIG',
+        `unknown ${label} key "${key}"${didYouMean(key, AGENT_KEYS)}`,
+      );
+    }
+  }
+  return value as AgentConfig;
+}
+
+/**
+ * Whether a value reads as an AI SDK model instance, loosely: what a model
+ * put where an agents entry goes carries, with or without a `doGenerate` a
+ * wrapper hides, so the entry's own key check never reports its fields.
+ */
+function looksLikeModel(value: unknown): boolean {
+  if (typeof value !== 'object' || value === null) return false;
+  const candidate = value as Record<string, unknown>;
+  return typeof candidate['specificationVersion'] === 'string' && typeof candidate['modelId'] === 'string';
+}
+
+/**
+ * `MODEL_UNAVAILABLE` for the agent `name`, whose entry holds no model:
+ * what needs it (`needs`, the agent fixture by default), and the entry to
+ * write, under that agent's own key.
+ */
+export function missingModelError(name: string, needs = 'the agent fixture requires a model'): AgentError {
+  const key = /^[A-Za-z_$][\w$]*$/.test(name) ? name : JSON.stringify(name);
+  return new AgentError(
+    'MODEL_UNAVAILABLE',
+    `${needs}, and agents.${name} has none: set model on it to an AI SDK model instance, e.g. agents: { ${key}: { model: gateway('openai/gpt-6-luna-fast') } }`,
+  );
+}
+
+/** A custom brain: any `StepExecutor`. */
+function checkExecutor(value: unknown, label: string): StepExecutor {
+  if (!isStepExecutor(value)) {
+    throw new ConfigurationError(
+      'INVALID_CONFIG',
+      `${label} must be a StepExecutor: any { name, runStep(context) }, such as createToolLoopExecutor(...) from e2e/agent`,
+    );
+  }
+  return value;
+}
+
+/** The built-in agent's guidance: a string, as JavaScript can pass anything. */
+function resolveSystem(value: unknown, label: string): string | undefined {
+  if (value === undefined) return undefined;
+  if (typeof value !== 'string') {
+    throw new ConfigurationError('INVALID_CONFIG', `${label}.system must be a string`);
+  }
+  return value;
+}
+
+const NO_TOOLS: Readonly<Record<string, AgentToolEntry>> = Object.freeze({});
+
+/**
+ * Validates project tools, an agents entry's or those of one `agent.act`
+ * call: each from `defineTool`, with an execute function, or a factory where
+ * `allowFactories` lets one in, under a name the agent's own tools do not
+ * hold. A shadowed built-in name would be a tool the model never sees on one
+ * engine and a different one on another. A factory's tool is checked when
+ * `resolveAgentTools` calls it. `label` names what holds the tools and
+ * `invalid` builds its error.
+ */
+export function resolveTools(value: unknown, label: string, invalid: (message: string) => Error): Readonly<Record<string, AgentTool>>;
+export function resolveTools(
+  value: unknown,
+  label: string,
+  invalid: (message: string) => Error,
+  allowFactories: boolean,
+): Readonly<Record<string, AgentToolEntry>>;
+export function resolveTools(
+  value: unknown,
+  label: string,
+  invalid: (message: string) => Error,
+  allowFactories = false,
+): Readonly<Record<string, AgentToolEntry>> {
+  if (value === undefined) return NO_TOOLS;
+  if (!isPlainObject(value)) {
+    throw invalid(`${label}.tools must be an object of tools by name, each from defineTool`);
+  }
+  const tools = definedEntries(value);
+  for (const [name, entry] of Object.entries(tools)) {
+    const key = `${label}.tools.${name}`;
+    if (typeof entry === 'function') {
+      if (!allowFactories) {
+        throw invalid(`${key} is a function; ${label} takes tools from defineTool only, since no services run for a tool factory to read`);
+      }
+    } else {
+      checkDefinedTool(entry, key, invalid);
+    }
+    // A toolset is a plain object by name: this key would set its prototype and the tool would never be offered.
+    if (name === '__proto__') {
+      throw invalid(`${key}: __proto__ cannot name a tool; rename it`);
+    }
+    if (GRAMMAR_TOOL_NAMES.has(name)) {
+      throw invalid(`${key}: the ${name} tool name is reserved for the agent's own tools`);
+    }
+    const harness = HARNESS_TOOL_NAMES.get(name);
+    if (harness !== undefined) {
+      throw invalid(`${key}: the ${name} tool name is reserved for the tool the harness adds in ${harness}; rename it`);
+    }
+  }
+  return tools as Readonly<Record<string, AgentToolEntry>>;
+}
+
+/** Throws what `invalid` builds unless `value` came from `defineTool` with an execute function. */
+function checkDefinedTool(value: unknown, key: string, invalid: (message: string) => Error): asserts value is AgentTool {
+  if (!isDefinedTool(value)) {
+    throw invalid(`${key} was not created with defineTool; undeclared semantics are not trusted`);
+  }
+  if (typeof value.tool.execute !== 'function') {
+    throw invalid(`${key} has no execute function`);
+  }
+}
+
+/** The tools each `(entries, services)` pair built, so a factory runs once per pair, not once per attempt. */
+const builtTools = new WeakMap<object, WeakMap<object, Readonly<Record<string, AgentTool>>>>();
+
+/**
+ * An agent's project tools with each factory called with `services`, the
+ * object tests get. A factory runs synchronously and returns a `defineTool`
+ * value; a throw, a promise, or anything else is `INVALID_CONFIG`. The result
+ * is kept per `entries` and `services` object, so every attempt of a worker
+ * reads one set of tools, and two configs or two service sets never share one.
+ */
+export function resolveAgentTools(
+  entries: Readonly<Record<string, AgentToolEntry>>,
+  services: Readonly<Record<string, unknown>>,
+  /** The config path of the agent in diagnostics: `agents.default`. */
+  label: string,
+): Readonly<Record<string, AgentTool>> {
+  let byServices = builtTools.get(entries);
+  if (byServices === undefined) {
+    byServices = new WeakMap();
+    builtTools.set(entries, byServices);
+  }
+  const built = byServices.get(services);
+  if (built !== undefined) return built;
+
+  const tools = Object.fromEntries(
+    Object.entries(entries).map(([name, entry]) => [name, typeof entry === 'function' ? callToolFactory(entry, services, `${label}.tools.${name}`) : entry]),
+  );
+  byServices.set(services, tools);
+  return tools;
+}
+
+/**
+ * Calls the tool factories of every agent in `agents` with `services`, so a
+ * factory that throws or returns no tool fails once, before any app command
+ * starts, rather than in every test that runs the agent.
+ */
+export function checkAgentTools(
+  agents: ReadonlyMap<string, ResolvedAgentConfig>,
+  services: Readonly<Record<string, unknown>>,
+): void {
+  for (const [name, agent] of agents) resolveAgentTools(agent.tools, services, `agents.${name}`);
+}
+
+/** One factory's tool, checked as config resolution checks a `defineTool` value. */
+function callToolFactory(factory: AgentToolFactory, services: Readonly<Record<string, unknown>>, key: string): AgentTool {
+  let returned: unknown;
+  try {
+    returned = factory({ services });
+  } catch (cause) {
+    throw new ConfigurationError('INVALID_CONFIG', `${key} threw while it built its tool: ${errorMessage(cause)}`, { cause });
+  }
+  if (isPromise(returned)) {
+    // Nothing awaits the promise, so its rejection would otherwise be unhandled.
+    returned.catch(() => undefined);
+    throw new ConfigurationError(
+      'INVALID_CONFIG',
+      `${key} returned a promise; a tool factory returns its defineTool value synchronously, and the tool's execute function awaits the service`,
+    );
+  }
+  checkDefinedTool(returned, key, (message) => new ConfigurationError('INVALID_CONFIG', message));
+  return returned;
+}
+
+/**
+ * Validates `agent.providerOptions`: a record of provider names to option
+ * records, the shape the AI SDK reads. Option values are the provider's own
+ * business and pass through untouched.
+ */
+function resolveProviderOptions(value: unknown, label: string): ProviderOptions | undefined {
+  if (value === undefined) return undefined;
+  if (!isPlainObject(value)) {
+    throw new ConfigurationError(
+      'INVALID_CONFIG',
+      `${label}.providerOptions must be an object keyed by provider name`,
+    );
+  }
+  const providers = definedEntries(value);
+  for (const [provider, options] of Object.entries(providers)) {
+    if (!isPlainObject(options)) {
+      throw new ConfigurationError(
+        'INVALID_CONFIG',
+        `${label}.providerOptions.${provider} must be an object of provider options`,
+      );
+    }
+  }
+  return providers as ProviderOptions;
+}
+
+/** `record` without its `undefined` entries, which a config writes for an entry it leaves out. */
+function definedEntries(record: Record<string, unknown>): Record<string, unknown> {
+  return Object.fromEntries(Object.entries(record).filter(([, entry]) => entry !== undefined));
+}
+
+function isPlainObject(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+/** True for the closed judgment `vision` value set, wherever it is supplied. */
+function isVisionMode(value: unknown): value is VisionMode {
+  return typeof value === 'boolean' || value === 'only';
+}
+
+/** A judgment's `vision` option as called: the tree unless the call asks for pixels; anything else is INVALID_ARGUMENT. */
+export function resolveVision(requested: unknown): VisionMode {
+  if (requested === undefined) return false;
+  if (!isVisionMode(requested)) throw new TestError('INVALID_ARGUMENT', "vision must be true, false, or 'only'");
+  return requested;
+}
+
+/**
+ * True when a config value is a live AI SDK language model instance. The check
+ * is structural, exactly like the AI SDK's own model handling, so instances
+ * from any realm or provider package are accepted.
+ */
+export function isModelInstance(value: unknown): value is ModelInstance {
+  if (typeof value !== 'object' || value === null) return false;
+  const candidate = value as Record<string, unknown>;
+  return (
+    typeof candidate['specificationVersion'] === 'string' &&
+    typeof candidate['provider'] === 'string' &&
+    typeof candidate['modelId'] === 'string' &&
+    typeof candidate['doGenerate'] === 'function'
+  );
+}
+
+/**
+ * One model per slot. The model a custom executor brought (its `model` or
+ * `judge`) is it; without one, the agent's own key. A config key naming a
+ * different model than the executor's is rejected: two configured models for
+ * one slot would split the run silently.
+ */
+function resolveCanonicalModel(
+  configured: ModelInstance | undefined,
+  executorModel: ModelInstance | undefined,
+  label: string,
+  slot: 'model' | 'judge',
+): ResolvedModel | undefined {
+  const key = `${label}.${slot}`;
+  if (executorModel === undefined) return resolveModel(configured, key);
+  const own = resolveModel(executorModel, key) as ResolvedModel;
+  if (configured === undefined) return own;
+  const explicit = resolveModel(configured, key) as ResolvedModel;
+  if (explicit.provider !== own.provider || explicit.id !== own.id) {
+    throw new ConfigurationError(
+      'INVALID_CONFIG',
+      `${key} (${modelLabel(explicit)}) and the executor's own ${slot} (${modelLabel(own)}) differ; configure the ${slot} in one place`,
+    );
+  }
+  return own;
+}
+
+/**
+ * Resolves the model slot; `label` names the key the author wrote, so every
+ * diagnostic points at it. There is no implicit default model and
+ * no environment fallback; an unconfigured model fails at its first model
+ * call, so a custom-executor run needs none.
+ */
+function resolveModel(model: ModelInstance | undefined, label: string): ResolvedModel | undefined {
+  if (model === undefined) return undefined;
+  if (typeof model === 'string') {
+    throw new ConfigurationError(
+      'INVALID_CONFIG',
+      `${label} must be an AI SDK model instance, not the string ${JSON.stringify(model)}: import a provider and construct the model, e.g. gateway(${JSON.stringify(model)}) from 'ai' or openrouter(${JSON.stringify(model)}) from '@openrouter/ai-sdk-provider'`,
+    );
+  }
+  if (!isModelInstance(model)) {
+    throw new ConfigurationError(
+      'INVALID_CONFIG',
+      `${label} must be an AI SDK model instance, e.g. gateway('openai/gpt-6-luna-fast') from 'ai'`,
+    );
+  }
+  return { provider: model.provider, id: model.modelId, model };
+}
+
+/** The agent's app vocabulary: a string within the agent's context budget. */
+function validateContext(
+  context: unknown,
+  limits: { readonly maxContextBytes: number; readonly maxInputTokens: number },
+  agent: string,
+): string | undefined {
+  const label = `${agent}.context`;
+  if (context === undefined) return undefined;
+  if (typeof context !== 'string') {
+    throw new ConfigurationError('INVALID_CONFIG', `${label} must be a string`);
+  }
+  const bytes = new TextEncoder().encode(context).byteLength;
+  if (bytes > limits.maxContextBytes) {
+    const raise =
+      limits.maxContextBytes < MAX_CONTEXT_BYTES ? `, raise it with ${agent}.maxContextBytes (up to ${MAX_CONTEXT_BYTES})` : '';
+    throw new ConfigurationError(
+      'INVALID_CONFIG',
+      `${label} is ${bytes} bytes; the maximum is ${limits.maxContextBytes}${raise}`,
+    );
+  }
+  // The context rides in every model request, and `maxInputTokens` counts a
+  // request in bytes: past this point the screen is already cut to its floor.
+  const needed = bytes + INSTRUCTION_RESERVE + MIN_OBSERVATION_BYTES;
+  if (needed > limits.maxInputTokens) {
+    throw new ConfigurationError(
+      'INVALID_CONFIG',
+      `${label} is ${bytes} bytes, which leaves no room for the screen under ${agent}.maxInputTokens ${limits.maxInputTokens} (a request is counted in bytes); set ${agent}.maxInputTokens to at least ${needed}, more for dense screens`,
+    );
+  }
+  return context;
+}

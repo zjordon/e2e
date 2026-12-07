@@ -94,6 +94,7 @@ export function report(
   input: {
     readonly status?: ReportRun['status'];
     readonly finishedAt?: string;
+    readonly durationMs?: number;
     readonly results?: readonly ReportResult[];
     readonly errors?: readonly ReportError[];
     readonly serialGroups?: readonly ReportSerialGroup[];
@@ -101,10 +102,17 @@ export function report(
     readonly projectId?: string;
     /** What a `--last-failed` rerun carries; the fixture's own carried section is never inherited. */
     readonly carried?: ReportRun['carried'];
+    /** What the test filters decided and the change they judged; the fixture's own are never inherited either. */
+    readonly filters?: ReportRun['filters'];
+    readonly changes?: ReportRun['changes'];
+    /** An exploration's record; the fixture's own is never inherited, so a report is a test run unless it passes one. */
+    readonly explore?: ReportRun['explore'];
   } = {},
 ): Report {
   const status = input.status ?? 'passed';
   const results = input.results ?? [];
+  const startedAt = '2026-07-24T12:00:00.000Z';
+  const finishedAt = input.finishedAt ?? '2026-07-24T12:00:08.400Z';
   return {
     schemaVersion: 'report-1',
     run: {
@@ -112,14 +120,18 @@ export function report(
       runner: { name: 'e2e', version: '0.9.0' },
       status,
       exitCode: status === 'passed' ? 0 : 1,
-      startedAt: '2026-07-24T12:00:00.000Z',
-      finishedAt: input.finishedAt ?? '2026-07-24T12:00:08.400Z',
+      startedAt,
+      finishedAt,
+      durationMs: input.durationMs ?? Date.parse(finishedAt) - Date.parse(startedAt),
       project: { ...VALID.run.project, id: input.projectId ?? 'dev.example.shop' },
       targets: (input.targets ?? ['web']).map((id, index) => ({ ...BASE_TARGET, id, index })),
       serialGroups: input.serialGroups ?? [],
       results,
       errors: input.errors ?? [],
       carried: input.carried,
+      filters: input.filters,
+      changes: input.changes,
+      explore: input.explore,
     },
   };
 }
@@ -131,9 +143,11 @@ export function finished(document: Report, lastRun?: Report): FinishedRun {
     exitCode: document.run.exitCode,
     projectRoot: '/work/app',
     reportPath: '/work/app/.e2e/report.json',
+    outputDir: '/work/app/.e2e',
     artifactsRoot: '/work/app/.e2e/artifacts',
     aiTracePath: undefined,
     traces: new Map(),
     ...(lastRun === undefined ? {} : { lastRun }),
+    redact: (text) => text,
   };
 }

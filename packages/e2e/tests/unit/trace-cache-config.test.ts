@@ -1,11 +1,20 @@
 /** Cache config resolution and the staged-write settlement. */
 
+import os from 'node:os';
 import path from 'node:path';
+import { chmod, mkdtemp, readFile, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
 import { describe, expect, it } from 'vitest';
-import { createAgentCacheContext, settleStagedTraces } from '../../src/cache/context.ts';
-import { buildTraceEntry, readTraceEntry } from '../../src/cache/trace.ts';
-import { resolveConfig } from '../../src/config/resolve.ts';
-import type { ActionTrace, E2EConfig, CacheStore } from '../../src/types.ts';
+import { createAgentCacheContext, settleStagedTraces } from '@e2e-dev/core/lib/cache/context';
+import { recordedProvenance } from '@e2e-dev/core/lib/cache/recorder';
+import { FileCacheStore } from '@e2e-dev/core/lib/cache/store';
+import { buildTraceEntry } from '@e2e-dev/core/lib/cache/trace';
+import { readTraceEntry } from '@e2e-dev/core/lib/cache/trace-read';
+import { SecretLedger } from '@e2e-dev/core/lib/internal/redact';
+import { resolveConfig } from '../../src/config/resolve-run.ts';
+import type { ActionTrace, CacheStore } from '@e2e-dev/core/lib/types';
+import type { E2EConfig } from '../../src/run-types.ts';
+import { stubEngine } from '../helpers/fake-engine.ts';
 
 const ROOT = path.resolve('/tmp/e2e-cache-config-tests');
 const BASE_ENV = {} as NodeJS.ProcessEnv;
@@ -15,7 +24,7 @@ function resolve(
   env: NodeJS.ProcessEnv = BASE_ENV,
   cli: Parameters<typeof resolveConfig>[1]['cli'] = {},
 ) {
-  return resolveConfig({ targets: [{ name: 'web', platform: 'web' }], ...raw }, { projectRoot: ROOT, env, cli });
+  return resolveConfig({ targets: [{ name: 'web', engine: stubEngine('web') }], ...raw }, { projectRoot: ROOT, env, cli });
 }
 
 const APP = {};
@@ -82,6 +91,44 @@ describe('cache config resolution', () => {
     expect(resolve(APP, { ...BASE_ENV, CI: '1' }, { cache: 'off' }).cache.mode).toBe('off');
   });
 
+  it('takes the directory from --cache-dir, then E2E_CACHE_DIR, then cache.dir, from the project root', () => {
+    const configured = { ...APP, cache: { mode: 'read-only' as const, dir: 'configured' } };
+    const env = { ...BASE_ENV, E2E_CACHE_DIR: '../shared/e2e' };
+    expect(resolve(configured, env, { cacheDir: '/abs/flag' }).cache.dir).toBe(path.resolve('/abs/flag'));
+    expect(resolve(configured, env).cache.dir).toBe(path.resolve(ROOT, '../shared/e2e'));
+    expect(resolve(configured, { ...BASE_ENV, E2E_CACHE_DIR: ' ' }).cache.dir).toBe(path.join(ROOT, 'configured'));
+    expect(resolve(APP, env).cache.dir).toBe(path.resolve(ROOT, '../shared/e2e'));
+  });
+
+  it('leaves the mode to the config and --no-cache when the directory is overridden', () => {
+    const env = { ...BASE_ENV, E2E_CACHE_DIR: '/abs/shared' };
+    expect(resolve({ ...APP, cache: 'read-only' }, env).cache).toMatchObject({ mode: 'read-only', dir: path.resolve('/abs/shared') });
+    expect(resolve(APP, env, { cache: 'off', cacheDir: 'flag' }).cache).toMatchObject({ mode: 'off', dir: path.join(ROOT, 'flag') });
+    expect(resolve(APP, { ...env, CI: '1' }).cache.mode).toBe('read-only');
+  });
+
+  it('refuses --cache-dir beside a cache.store and ignores E2E_CACHE_DIR there, even one the output would overlap', () => {
+    const stored = { cache: { store: memoryStore() } };
+    expect(() => resolve(stored, BASE_ENV, { cacheDir: 'shared' })).toThrow(
+      '--cache-dir names a file store directory, but cache.store replaces the file store; drop one',
+    );
+    expect(resolve(stored, { ...BASE_ENV, E2E_CACHE_DIR: '.e2e' }).cache).toMatchObject({ store: stored.cache.store, dir: path.join(ROOT, '.e2e', 'cache') });
+  });
+
+  it('reads a leading ~ in --cache-dir and E2E_CACHE_DIR as the home directory', () => {
+    expect(resolve(APP, { ...BASE_ENV, E2E_CACHE_DIR: '~/x' }).cache.dir).toBe(path.join(os.homedir(), 'x'));
+    expect(resolve(APP, BASE_ENV, { cacheDir: '~' }).cache.dir).toBe(os.homedir());
+    expect(resolve(APP, BASE_ENV, { cacheDir: '~x' }).cache.dir).toBe(path.join(ROOT, '~x'));
+  });
+
+  it('rejects a blank --cache-dir, and an output the overridden cache directory overlaps', () => {
+    expect(() => resolve(APP, BASE_ENV, { cacheDir: ' ' })).toThrow('--cache-dir must be a non-empty path');
+    expect(() => resolve(APP, { ...BASE_ENV, E2E_CACHE_DIR: '.e2e' })).toThrow('output ".e2e" (the default) is the cache directory .e2e or inside it');
+    expect(() => resolve(APP, BASE_ENV, { cacheDir: '.e2e/results/cache' })).toThrow(
+      'output ".e2e" (the default) would hold --cache-dir .e2e/results/cache under results/, which the run owns; move --cache-dir or the output',
+    );
+  });
+
   it('demotes only an unset mode in CI; an explicit read-write or off is honored', () => {
     const ci = { ...BASE_ENV, CI: '1' };
     expect(resolve(APP, ci).cache.mode).toBe('read-only');
@@ -107,6 +154,13 @@ describe('cache config resolution', () => {
     expect(resolve({ cache: { strict: true } }).cache).toMatchObject({ mode: 'read-write', strict: { config: true, flag: false } });
     expect(resolve({ cache: 'read-only' }, BASE_ENV, { cacheStrict: true }).cache).toMatchObject({ mode: 'read-only', strict: { config: false, flag: true } });
     expect(() => resolve({ cache: { strict: 'yes' as unknown as boolean } })).toThrow(/cache\.strict must be a boolean/);
+  });
+
+  it('rejects strict with the cache off, except --no-cache over a config that sets strict', () => {
+    expect(() => resolve({ cache: { mode: 'off', strict: true } })).toThrow("cache.strict replays recordings, so it needs the replay cache: cache mode is 'off'");
+    expect(() => resolve({ cache: 'off' }, BASE_ENV, { cacheStrict: true })).toThrow("--strict-cache replays recordings, so it needs the replay cache: cache mode is 'off'");
+    expect(() => resolve({}, BASE_ENV, { cacheStrict: true, cache: 'off' })).toThrow('--strict-cache replays recordings, so it needs the replay cache: drop --no-cache');
+    expect(resolve({ cache: { strict: true } }, BASE_ENV, { cache: 'off' }).cache.mode).toBe('off');
   });
 
   it('rejects unknown modes, unknown keys, and non-store store values', () => {
@@ -146,6 +200,18 @@ describe('REPLAY_STALE advice', () => {
       're-record it with a read-write run with cache.strict set to false and commit the changed entry under recordings/replays',
     );
     expect(adviceFor({ cache: { strict: true } }, { cacheStrict: true })).toContain('without --strict-cache and with cache.strict set to false');
+  });
+
+  it('says to record, not re-record, a step that has no recording', () => {
+    const config = resolve({}, BASE_ENV, { cacheStrict: true });
+    const context = createAgentCacheContext({ cache: config.cache, projectRoot: config.projectRoot, projectId: 'p', testId: 't', target: TARGET, attemptIndex: 0 });
+    expect(context?.strict).toMatchObject({ recordAdvice: 'record it with a read-write run without --strict-cache and commit the new entry under .e2e/cache' });
+  });
+
+  it('names a cache directory outside the project without asking for a commit', () => {
+    expect(adviceFor({}, { cacheStrict: true, cacheDir: '/shared/e2e' })).toBe(
+      `re-record it with a read-write run without --strict-cache; the run writes the new entry under ${path.resolve('/shared/e2e').split(path.sep).join('/')}`,
+    );
   });
 
   it('points at the configured store rather than a directory when a custom store holds the entries', () => {
@@ -224,6 +290,68 @@ describe('settleStagedTraces', () => {
     expect([...writes]).toEqual([[1, 'kept'], [3, 'evicted']]);
   });
 
+  it.skipIf(process.platform === 'win32' || process.getuid?.() === 0)('does not report default-store eviction when the entry directory denies deletion', async () => {
+    const directory = await mkdtemp(path.join(tmpdir(), 'e2e-cache-delete-'));
+    try {
+      const store = new FileCacheStore({ directory, maxBytes: 1_048_576, writable: true });
+      await store.write(KEY_B, trace('stale trailing flow'));
+      const entryPath = path.join(directory, `${KEY_B}.json`);
+      const before = await readFile(entryPath, 'utf8');
+      await chmod(directory, 0o500);
+      const context = contextWith(store);
+      context.staged.push({ kind: 'keep', keyHash: KEY_B, stepIndex: 3, recordedFor: STEP });
+      const writes = await settleStagedTraces(context, { lastVerifiedStepIndex: 2, implicatesUnconfirmed: true });
+      expect(await readFile(entryPath, 'utf8')).toBe(before);
+      expect(writes.get(3)).toBe('unconfirmed');
+      await expect(store.delete('c'.repeat(64))).resolves.toBeUndefined();
+    } finally {
+      await chmod(directory, 0o700);
+      await rm(directory, { recursive: true, force: true });
+    }
+  });
+
+  it('reports a confirmed recording as not written when a custom store rejects its write', async () => {
+    const store = memoryStore();
+    const rejecting: CacheStore = {
+      ...store,
+      write: async (keyHash, payload) => {
+        if (keyHash === KEY_A) throw new Error('store unavailable');
+        return store.write(keyHash, payload);
+      },
+    };
+    const context = contextWith(rejecting);
+    context.staged.push({ kind: 'write', keyHash: KEY_A, trace: trace('rejected'), stepIndex: 1 });
+    context.staged.push({ kind: 'write', keyHash: KEY_B, trace: trace('healthy'), stepIndex: 2 });
+
+    const writes = await settleStagedTraces(context, { lastVerifiedStepIndex: 3, implicatesUnconfirmed: true });
+
+    expect(writes.get(1)).toBe('not-written');
+    expect(writes.get(2)).toBe('saved');
+    expect(store.entries.has(KEY_A)).toBe(false);
+    expect(store.entries.has(KEY_B)).toBe(true);
+  });
+
+  it('does not report an eviction when a custom store rejects deletion, and still settles other entries', async () => {
+    const store = memoryStore();
+    const stored = JSON.stringify(buildTraceEntry(trace('replayed flow')));
+    store.entries.set(KEY_B, stored);
+    const context = contextWith({ ...store, delete: async () => { throw new Error('store unavailable'); } });
+    context.staged.push({ kind: 'keep', keyHash: KEY_B, stepIndex: 3, recordedFor: STEP });
+    context.staged.push({ kind: 'write', keyHash: KEY_A, trace: trace('confirmed'), stepIndex: 1 });
+    const writes = await settleStagedTraces(context, { lastVerifiedStepIndex: 2, implicatesUnconfirmed: true });
+    expect(store.entries.get(KEY_B)).toBe(stored);
+    expect(writes.get(3)).toBe('unconfirmed');
+    expect(writes.get(1)).toBe('saved');
+    expect(store.entries.has(KEY_A)).toBe(true);
+  });
+
+  it('reports a new recording as unconfirmed when a custom store rejects its deletion', async () => {
+    const context = contextWith({ ...memoryStore(), delete: async () => { throw new Error('store unavailable'); } });
+    context.staged.push({ kind: 'write', keyHash: KEY_A, trace: trace('unconfirmed'), stepIndex: 3 });
+    const writes = await settleStagedTraces(context, { lastVerifiedStepIndex: 2, implicatesUnconfirmed: true });
+    expect([...writes]).toEqual([[3, 'unconfirmed']]);
+  });
+
   it('leaves a confirmed kept entry that records no key context as stored, so a committed cache stays clean', async () => {
     const store = memoryStore();
     const stored = JSON.stringify(buildTraceEntry({ ...trace('replayed flow'), recordedFor: STEP }));
@@ -244,6 +372,68 @@ describe('settleStagedTraces', () => {
     context.staged.push({ kind: 'keep', keyHash: KEY_A, stepIndex: 1, recordedFor: STEP });
     await settleStagedTraces(context, { lastVerifiedStepIndex: 2, implicatesUnconfirmed: true });
     expect(readTraceEntry(JSON.parse(store.entries.get(KEY_A)!))?.payload).toEqual({ ...recorded, recordedFor: STEP });
+  });
+
+  it('writes the identity digest into a confirmed kept entry that cut a long test id before entries kept one', async () => {
+    const store = memoryStore();
+    const long = { ...STEP, testId: `${STEP.testId}${'x'.repeat(400)}` };
+    const recordedFor = recordedProvenance(long, (text) => text);
+    const { identityDigest, ...legacy } = recordedFor;
+    expect(identityDigest).toMatch(/^[a-f0-9]{64}$/u);
+    store.entries.set(KEY_A, JSON.stringify(buildTraceEntry({ ...trace('replayed flow'), recordedFor: legacy })));
+    const context = contextWith(store);
+    context.staged.push({ kind: 'keep', keyHash: KEY_A, stepIndex: 1, recordedFor });
+    await settleStagedTraces(context, { lastVerifiedStepIndex: 2, implicatesUnconfirmed: true });
+    expect(readTraceEntry(JSON.parse(store.entries.get(KEY_A)!))?.payload.recordedFor).toEqual(recordedFor);
+  });
+
+  it('leaves a confirmed kept entry that already keeps the step\'s identity digest exactly as stored', async () => {
+    const store = memoryStore();
+    const recordedFor = recordedProvenance({ ...STEP, testId: `${STEP.testId}${'x'.repeat(400)}` }, (text) => text);
+    expect(recordedFor.identityDigest).toMatch(/^[a-f0-9]{64}$/u);
+    const stored = JSON.stringify(buildTraceEntry({ ...trace('replayed flow'), recordedFor }));
+    store.entries.set(KEY_A, stored);
+    const written: string[] = [];
+    const context = contextWith({
+      ...store,
+      write: async (keyHash, payload) => {
+        written.push(keyHash);
+        return store.write(keyHash, payload);
+      },
+    });
+    context.staged.push({ kind: 'keep', keyHash: KEY_A, stepIndex: 1, recordedFor });
+    const writes = await settleStagedTraces(context, { lastVerifiedStepIndex: 2, implicatesUnconfirmed: true });
+    expect(written).toEqual([]);
+    expect(store.entries.get(KEY_A)).toBe(stored);
+    expect(writes.get(1)).toBe('kept');
+  });
+
+  it('replaces the identity digest of a confirmed kept entry whose names redact differently now', async () => {
+    const store = memoryStore();
+    const step = { ...STEP, testId: `${STEP.testId}${'x'.repeat(400)} as hunter2` };
+    store.entries.set(KEY_A, JSON.stringify(buildTraceEntry({ ...trace('replayed flow'), recordedFor: recordedProvenance(step, (text) => text) })));
+    const secrets = new SecretLedger();
+    secrets.register('password', 'hunter2');
+    const recordedFor = recordedProvenance(step, secrets.redact);
+    const context = contextWith(store);
+    context.staged.push({ kind: 'keep', keyHash: KEY_A, stepIndex: 1, recordedFor });
+    await settleStagedTraces(context, { lastVerifiedStepIndex: 2, implicatesUnconfirmed: true });
+    expect(readTraceEntry(JSON.parse(store.entries.get(KEY_A)!))?.payload.recordedFor).toEqual(recordedFor);
+  });
+
+  it('drops the identity digest of a confirmed kept entry whose names no longer need one', async () => {
+    const store = memoryStore();
+    const step = { ...STEP, testId: `${'x'.repeat(290)}hunter2` };
+    const secrets = new SecretLedger();
+    secrets.register('password', 'hunter2');
+    const recorded = recordedProvenance(step, secrets.redact);
+    expect(recorded.identityDigest).toMatch(/^[a-f0-9]{64}$/u);
+    store.entries.set(KEY_A, JSON.stringify(buildTraceEntry({ ...trace('replayed flow'), recordedFor: recorded })));
+    const recordedFor = recordedProvenance(step, (text) => text);
+    const context = contextWith(store);
+    context.staged.push({ kind: 'keep', keyHash: KEY_A, stepIndex: 1, recordedFor });
+    await settleStagedTraces(context, { lastVerifiedStepIndex: 2, implicatesUnconfirmed: true });
+    expect(readTraceEntry(JSON.parse(store.entries.get(KEY_A)!))?.payload.recordedFor?.identityDigest).toBeUndefined();
   });
 
   it('writes what was confirmed and leaves every unconfirmed entry as stored when the failure implicates nothing', async () => {
@@ -285,5 +475,55 @@ describe('settleStagedTraces', () => {
     expect(first).toMatch(/^[a-f0-9]{64}$/);
     expect(repeat).not.toBe(first);
     expect(other).not.toBe(first);
+  });
+});
+
+describe('recorded provenance', () => {
+  it('takes the identity digest over the redacted names, so it never depends on a secret value', () => {
+    const long = `${STEP.testId}${'x'.repeat(400)}`;
+    const digestWith = (value: string) => {
+      const secrets = new SecretLedger();
+      secrets.register('password', value);
+      return recordedProvenance({ ...STEP, testId: `${long} as ${value}` }, secrets.redact).identityDigest;
+    };
+    expect(digestWith('hunter2')).toMatch(/^[a-f0-9]{64}$/u);
+    expect(digestWith('hunter2')).toBe(digestWith('swordfish'));
+  });
+
+  it.each(['targetId', 'agent'] as const)('stores the %s redacted and takes the digest over it redacted', (field) => {
+    const recorded = (value: string) => {
+      const secrets = new SecretLedger();
+      secrets.register('password', value);
+      return recordedProvenance({ ...STEP, testId: `${STEP.testId}${'x'.repeat(400)}`, [field]: `staging-${value}` }, secrets.redact);
+    };
+    expect(recorded('hunter2')[field]).not.toContain('hunter2');
+    expect(recorded('hunter2').identityDigest).toMatch(/^[a-f0-9]{64}$/u);
+    expect(recorded('hunter2').identityDigest).toBe(recorded('swordfish').identityDigest);
+  });
+
+  it('measures the redacted names, so a name a secret makes longer than an entry keeps gets a digest', () => {
+    const secrets = new SecretLedger();
+    secrets.register('password', 'hunter2');
+    // Under 300 characters as written, over 300 once `hunter2` is redacted.
+    const variant = (title: string) => recordedProvenance({ ...STEP, testId: `${'x'.repeat(280)} hunter2 ${title}` }, secrets.redact);
+    const [first, second] = [variant('first'), variant('second')];
+    expect(first.testId).toBe(second.testId);
+    expect(first.identityDigest).toMatch(/^[a-f0-9]{64}$/u);
+    expect(second.identityDigest).toMatch(/^[a-f0-9]{64}$/u);
+    expect(first.identityDigest).not.toBe(second.identityDigest);
+  });
+});
+
+describe('reading recorded provenance', () => {
+  it.each([
+    ['paramsDigest', 'not-a-digest'],
+    ['paramsDigest', 42],
+    ['identityDigest', 'not-a-digest'],
+    ['identityDigest', ['a'.repeat(64)]],
+    ['identityDigest', 42],
+  ])('refuses an entry whose %s is %j', (field, digest) => {
+    const entry = JSON.parse(JSON.stringify(buildTraceEntry({ ...trace('recorded flow'), recordedFor: STEP })));
+    entry.payload.recordedFor[field] = digest;
+    expect(readTraceEntry(entry)).toBeUndefined();
   });
 });

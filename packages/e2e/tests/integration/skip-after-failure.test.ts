@@ -18,7 +18,7 @@ function runSkipped(source: string, policy = '', retries = 0, engineMembers = ''
   const project = createProject({
     'e2e.config.ts': `import { defineEngine } from 'e2e/engine';
       export default {
-        targets: [{ name: 'headless', platform: 'test', engine: defineEngine({ name: 'noop', version: '1', spiVersion: 1, ${engineMembers} }) }],
+        targets: [{ name: 'headless', engine: defineEngine({ name: 'noop', version: '1', spiVersion: 1, platform: 'test', ${engineMembers} }) }],
         workers: 1, retries: ${retries}, ${policy}
       };`,
     'tests/skip.e2e.ts': `import { test, expect } from 'e2e';
@@ -145,7 +145,7 @@ describe('a runtime skip after a failure', () => {
     expect(output).not.toContain('Skipped After Failure');
   });
 
-  it('does not turn post-skip cleanup diagnostics into a test failure', () => {
+  it('exits 3 when a skipped test cleanup fails, keeping the test skipped', () => {
     const { report, output, exitCode } = runSkipped(
       `test('clean skip', () => { test.skip('not applicable'); });`,
       'failOnSkippedFailure: true,',
@@ -153,7 +153,37 @@ describe('a runtime skip after a failure', () => {
       `async endAttempt() { throw new Error('cleanup failed'); },`,
     );
     expect(report.run.results[0]?.attempts[0]?.secondaryErrors).toMatchObject([{ phase: 'cleanup' }]);
-    expect(exitCode).toBe(0);
+    expect(report.run.results[0]?.status).toBe('skipped');
+    expect(exitCode).toBe(3);
     expect(output).not.toContain('Skipped After Failure');
   });
+});
+
+it('redacts and bounds static and runtime skip reasons before reporters see them', () => {
+  const token = 'synthetic-skip-token-271828';
+  const { report, output, project, exitCode } = runSkipped(`
+    test('runtime secret', () => test.skip(true, 'blocked ${token}'));
+    test('static secret', { skip: 'blocked ${token}' }, () => {});
+    test('long static', { skip: 'é'.repeat(9000) }, () => {});
+    test('long runtime', () => test.skip(true, 'é'.repeat(9000)));
+    test('failed skip', () => { expect.soft(1).toBe(2); test.skip(true, 'blocked ${token}'); });
+  `, `secrets: { key: '${token}' }, reporters: ['json', 'markdown', 'junit'],`);
+  expect(exitCode).toBe(1);
+  expect(report.run.results[2]?.skip?.reason).toBeDefined();
+  expect(report.run.results[3]?.skip?.reason).toBeDefined();
+  expect(report.run.results[3]?.attempts[0]?.skip?.reason).toBeDefined();
+  for (const result of report.run.results) {
+    for (const reason of [result.skip?.reason, ...result.attempts.map(attempt => attempt.skip?.reason)]) {
+      if (reason !== undefined) {
+        expect(Buffer.byteLength(reason)).toBeLessThanOrEqual(8192);
+        expect(reason).not.toContain(token);
+      }
+    }
+  }
+  expect(report.run.results[0]?.skip?.reason).toBe('blocked <secret:key>');
+  expect(report.run.results[1]?.skip?.reason).toBe('blocked <secret:key>');
+  expect(output).not.toContain(token);
+  for (const file of ['report.json', 'summary.md', 'junit.xml']) {
+    expect(readFileSync(path.join(project.dir, '.e2e', file), 'utf8')).not.toContain(token);
+  }
 });

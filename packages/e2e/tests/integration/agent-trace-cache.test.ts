@@ -18,16 +18,20 @@ import {
   createProject,
   resultByTitle,
   runExisting,
+  webTarget,
   type FixtureProject,
   type RunOutcome,
 } from '../helpers/run-project.ts';
 import { readEntries } from '../helpers/trace-cache.ts';
+import { findNode } from '../helpers/executor-tree.ts';
 import type {
+  ExecutorNode,
+  PointTapResult,
   ReplayedPrefix,
   StepExecutor,
   StepExecutorContext,
-} from '../../src/agent/executor.ts';
-import type { ActionTrace, TraceEntry } from '../../src/cache/trace.ts';
+} from '@e2e-dev/core/lib/agent/executor';
+import type { ActionTrace, TraceEntry } from '@e2e-dev/core/lib/cache/trace';
 
 const SUITE = `import { test, expect } from 'e2e';
 
@@ -228,6 +232,30 @@ describe('trace cache: unconfirmed traces are withheld and poisoned entries evic
     expect(outcome.exitCode).not.toBe(0);
     expect(records.at(-1)!.calls).toBe(0);
     expect(readdirSync(cacheDir(project))).toHaveLength(0);
+  }, 240_000);
+
+  it('keeps a recording whose only check is a screenshot comparison the run ignores', async () => {
+    project?.cleanup();
+    project = createProject({
+      'tests/act.e2e.ts': `import { test, expect } from 'e2e';
+
+test('checked by a screenshot alone', async ({ app, agent, screen }) => {
+  await app.open();
+  await agent.act('increment the counter twice');
+  await expect(screen).toHaveScreenshot('counter.png');
+});
+`,
+    });
+    const ignoring = () => {
+      const base = options();
+      return { ...base, config: { ...base.config, ignoreSnapshots: true } };
+    };
+    expect((await runExisting(project, ignoring())).exitCode).toBe(0);
+    expect(readdirSync(cacheDir(project))).toHaveLength(1);
+    // The replay is still checked by nothing else, and its entry stays.
+    expect((await runExisting(project, ignoring())).exitCode).toBe(0);
+    expect(records.at(-1)!.calls).toBe(0);
+    expect(readdirSync(cacheDir(project))).toHaveLength(1);
   }, 240_000);
 });
 
@@ -447,7 +475,7 @@ describe('trace cache: an engine-independent executor is not gated by the cache'
       const outcome = await runExisting(project, {
         appUrl: FAKE_APP_URL,
         config: {
-          targets: [{ name: 'toy', platform: 'web', engine }],
+          targets: [{ name: 'toy', engine }],
           cache: 'read-write',
           agents: {
             default: {
@@ -620,14 +648,38 @@ describe('trace cache: --strict-cache never writes the cache', () => {
     }
   }, 180_000);
 
-  it('runs a never-recorded step live without recording it', async () => {
+  it('fails a never-recorded step with REPLAY_MISSING on every attempt, without running or recording it', async () => {
     const project = createProject({ 'tests/act.e2e.ts': SUITE });
     try {
       const strict: ExecutorRecord = { calls: 0, prefixes: [] };
       const outcome = await runExisting(project, options(strict, true));
-      expect(outcome.exitCode).toBe(0);
-      expect(strict.calls).toBe(1);
+      expect(outcome.exitCode).toBe(2);
+      expect(strict.calls).toBe(0);
+      const { attempts } = resultByTitle(outcome, 'cached step increments twice');
+      // A configuration failure: no retry can record what is missing.
+      expect(attempts).toHaveLength(1);
+      const step = attempts[0]!.steps.find((s) => s.api === 'agent.act')!;
+      expect(step.error?.code).toBe('REPLAY_MISSING');
+      expect(step.error?.message).toContain('this step has no recording, and cache.strict hands no step to the agent; record it with a read-write run without --strict-cache and commit the new entry under .e2e/cache');
+      expect(step.cache).toMatchObject({ mode: 'missed', reason: 'no-entry', replayedActions: 0 });
       expect(existsSync(cacheDir(project))).toBe(false);
+    } finally {
+      project.cleanup();
+    }
+  }, 180_000);
+
+  it('fails the step of an executor that declares cache off, without running it', async () => {
+    const project = createProject({ 'tests/act.e2e.ts': SUITE });
+    try {
+      const record: ExecutorRecord = { calls: 0, prefixes: [] };
+      const base = options(record, true);
+      const uncached = { ...base, config: { ...base.config, agents: { default: { executor: { ...twoTapExecutor(record), cache: 'off' as const } } } } };
+      const outcome = await runExisting(project, uncached);
+      expect(outcome.exitCode).toBe(2);
+      expect(record.calls).toBe(0);
+      const step = resultByTitle(outcome, 'cached step increments twice').attempts[0]!.steps.find((s) => s.api === 'agent.act')!;
+      expect(step.error?.code).toBe('REPLAY_MISSING');
+      expect(step.error?.message).toContain(`executor "two-tap-executor" declares cache: 'off'`);
     } finally {
       project.cleanup();
     }
@@ -702,6 +754,83 @@ describe('trace cache: a bare-point tap replays like a coordinate-driven tool', 
     const step = resultByTitle(second, 'picks the red pin').attempts.at(-1)!.steps.find((s) => s.api === 'agent.act')!;
     expect(step.cache).toMatchObject({ mode: 'self-finalized', replayedActions: 1, totalActions: 1 });
     expect(step.events.filter((event) => event.kind === 'engine').map((event) => event.name)).toEqual(['tapAt']);
+  }, 240_000);
+});
+
+const OFFER_SUITE = `import { test, expect } from 'e2e';
+
+test('reserves offer A at a point', async ({ app, agent, screen }) => {
+  await app.open('/repeats?still=1');
+  await agent.act('reserve offer A');
+  await expect(screen.getByRole('status', { name: 'Picked' })).toHaveText('A');
+});
+`;
+
+/** Taps the center of the "Reserve now" button in the Offer A row, found in the tree, as a bare point. No model. */
+function offerPointExecutor(record: ExecutorRecord, results: PointTapResult[]): StepExecutor {
+  return {
+    name: 'offer-point-executor',
+    version: 'test',
+    async runStep(context: StepExecutorContext) {
+      record.calls += 1;
+      record.prefixes.push(context.replayedPrefix);
+      const { tree } = await context.observe({ tree: true });
+      const flat = (node: ExecutorNode): ExecutorNode[] => [node, ...(node.children ?? []).flatMap(flat)];
+      const nodes = flat(tree!);
+      const row = nodes.findIndex((node) => node.text === 'Offer A' || node.name === 'Offer A');
+      const { rect } = nodes.slice(row + 1).find((node) => node.role === 'button' && node.name === 'Reserve now')!;
+      const tapped = await context.actions.tapAt({ x: rect!.x + rect!.width / 2, y: rect!.y + rect!.height / 2 });
+      results.push(tapped);
+      return { status: 'passed', summary: tapped.summary };
+    },
+  };
+}
+
+describe('trace cache: a point tap on a repeated control replays in its row', () => {
+  let app: FixtureApp;
+  let project: FixtureProject;
+  const records: ExecutorRecord[] = [];
+  const results: PointTapResult[] = [];
+
+  const options = () => {
+    const record: ExecutorRecord = { calls: 0, prefixes: [] };
+    records.push(record);
+    return {
+      appUrl: app.url,
+      config: {
+        tests: 'tests/**/*.e2e.ts',
+        reporters: ['json'] as const,
+        agents: { default: { executor: offerPointExecutor(record, results) } },
+        cache: 'read-write' as const,
+      },
+    };
+  };
+
+  beforeAll(async () => {
+    app = await startFixtureApp();
+    project = createProject({ 'tests/offer.e2e.ts': OFFER_SUITE });
+  }, 60_000);
+
+  afterAll(async () => {
+    project?.cleanup();
+    await app?.close();
+  });
+
+  it('names the control it tapped, records its row, and replays into that row after the rows reverse', async () => {
+    const first = await runExisting(project, options());
+    expect(first.exitCode).toBe(0);
+    expect(results[0]?.target).toBeDefined();
+    const { entry } = readOnlyEntry(project);
+    expect(entry.payload.actions[0]).toMatchObject({ name: 'tapAt', within: { target: { role: 'button', name: 'Reserve now', within: 'Offer A' } } });
+
+    // The `b` variant lists the offers C, B, A: the recorded point now sits in Offer C's row.
+    app.setVariant('b');
+    const second = await runExisting(project, options());
+    app.setVariant(null);
+    expect(second.exitCode).toBe(0);
+    expect(records.at(-1)!.calls).toBe(0);
+    const step = resultByTitle(second, 'reserves offer A at a point').attempts.at(-1)!.steps.find((s) => s.api === 'agent.act')!;
+    expect(step.cache).toMatchObject({ mode: 'self-finalized', replayedActions: 1, totalActions: 1 });
   }, 240_000);
 });
 
@@ -897,5 +1026,77 @@ describe('trace cache: a composed word that appears on screen is not a run-time 
     expect(records.at(-1)!.calls).toBe(0);
     const step = resultByTitle(second, 'fills both row fields').attempts.at(-1)!.steps.find((s) => s.api === 'agent.act')!;
     expect(step.cache).toMatchObject({ mode: 'self-finalized', replayedActions: 2, totalActions: 2 });
+  }, 240_000);
+});
+
+const ABOUT_SUITE = `import { test, expect } from 'e2e';
+
+test('opens the about page', async ({ app, agent, screen }) => {
+  await app.open();
+  await agent.act('open the About page');
+  await expect(screen.getByRole('heading', 'About')).toBeVisible();
+});
+`;
+
+/** Navigates to the About link's href from the node tree, an absolute URL on the app. */
+function aboutLinkExecutor(record: ExecutorRecord): StepExecutor {
+  return {
+    name: 'about-link-executor',
+    version: 'test',
+    async runStep(context: StepExecutorContext) {
+      record.calls += 1;
+      const { tree } = await context.observe({ tree: true });
+      const href = findNode(tree, (node) => node.role === 'link' && node.name === 'About')?.attributes?.['href'];
+      if (href === undefined) return { status: 'failed' as const, summary: 'no About link' };
+      await context.actions.navigate(href);
+      return { status: 'passed' as const, summary: `opened ${href}` };
+    },
+  };
+}
+
+describe('trace cache: a navigate on the app replays where the app runs now', () => {
+  let recordedOn: FixtureApp | undefined;
+  let replayedOn: FixtureApp;
+  let project: FixtureProject;
+
+  const options = (app: FixtureApp, record: ExecutorRecord, strictCache: boolean) => ({
+    config: {
+      tests: 'tests/**/*.e2e.ts',
+      targets: [{ ...webTarget('web', app.url), app: { url: app.url, identity: 'fixture-app' } }],
+      agents: { default: { executor: aboutLinkExecutor(record) } },
+      cache: 'read-write' as const,
+    },
+    runOptions: { strictCache },
+  });
+
+  beforeAll(async () => {
+    recordedOn = await startFixtureApp();
+    replayedOn = await startFixtureApp();
+    project = createProject({ 'tests/about.e2e.ts': ABOUT_SUITE });
+  }, 60_000);
+
+  afterAll(async () => {
+    project?.cleanup();
+    await recordedOn?.close();
+    await replayedOn?.close();
+  });
+
+  it('records an absolute URL on the app as its path and replays it on another origin of the app', async () => {
+    const recording: ExecutorRecord = { calls: 0, prefixes: [] };
+    const first = await runExisting(project, options(recordedOn!, recording, false));
+    expect(first.exitCode).toBe(0);
+    expect(recording.calls).toBe(1);
+    const { entry } = readOnlyEntry(project);
+    expect(entry.payload.actions).toEqual([{ name: 'navigate', summary: 'navigate to "/about"', url: '/about' }]);
+    expect(entry.payload).toMatchObject({ startPath: '/', endPath: '/about' });
+
+    await recordedOn!.close();
+    recordedOn = undefined;
+    const replay: ExecutorRecord = { calls: 0, prefixes: [] };
+    const second = await runExisting(project, options(replayedOn, replay, true));
+    expect(second.exitCode).toBe(0);
+    expect(replay.calls).toBe(0);
+    const step = resultByTitle(second, 'opens the about page').attempts.at(-1)!.steps.find((s) => s.api === 'agent.act')!;
+    expect(step.cache).toMatchObject({ mode: 'self-finalized', replayedActions: 1, totalActions: 1 });
   }, 240_000);
 });

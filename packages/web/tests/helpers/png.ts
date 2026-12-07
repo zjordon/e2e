@@ -1,8 +1,9 @@
-import { PNG } from 'pngjs';
+import { decodeSync } from '@swc/anyformat-image';
 
-/** Decodes screenshot pixels for assertions. */
+/** Decodes screenshot pixels for assertions: an RGB or an RGBA PNG, the two a browser writes, both read as RGBA. */
 export function decodePng(bytes: Uint8Array) {
-  const { width, height, data } = PNG.sync.read(Buffer.from(bytes));
+  const { width, height, data, info } = decodeSync(bytes, { formats: ['png'] });
+  if (info.format !== 'png' || (info.colorType !== 'rgb' && info.colorType !== 'rgba')) throw new Error('expected an RGB or RGBA PNG');
   return {
     width,
     height,

@@ -1,6 +1,7 @@
 /**
- * The record of one exploration: the goal, its budgets, the steps the agent
- * planned and ran, and the findings it reported. One instance is shared by
+ * The record of one exploration: the goal, its budgets, the change it plans
+ * from, the steps the agent planned and ran, and the findings it reported.
+ * One instance is shared by
  * the planner, the explorer's finding tool, the exploration body, and the
  * run's event spine, and its snapshot becomes `run.explore` in the report.
  * The state is the report boundary: every free text is bounded to the
@@ -8,8 +9,8 @@
  * listeners `subscribe` registered, as `ExploreProgress`.
  */
 
-import { timestamp, uuidv7 } from '../internal/ids.ts';
-import type { ReportExplore, ReportExploreFinding, ReportExploreStep } from '../report/build.ts';
+import { timestamp, uuidv7 } from '@e2e-dev/core/lib/internal/ids';
+import type { ReportExplore, ReportExploreChange, ReportExploreFinding, ReportExploreStep } from '../report/build.ts';
 import type { ExploreBudgets, ExploreListener, ExploreProgress, OpenedStep } from './progress.ts';
 
 export type { ExploreBudgets, OpenedStep } from './progress.ts';
@@ -37,13 +38,20 @@ export class ExploreState {
   #ended: ReportExplore['ended'] = 'aborted';
   #summary: string | undefined;
   #open: OpenStep | undefined;
+  #closed = false;
   readonly #listeners: ExploreListener[] = [];
+  /** The code change it plans from, with `--changed-since`. */
+  readonly change: ReportExploreChange | undefined;
+  private readonly now: () => number;
 
   constructor(
     readonly goal: string,
     readonly budgets: ExploreBudgets,
-    private readonly now: () => number = Date.now,
-  ) {}
+    options: { readonly change?: ReportExploreChange | undefined; readonly now?: (() => number) | undefined } = {},
+  ) {
+    this.change = options.change;
+    this.now = options.now ?? Date.now;
+  }
 
   /** Why exploration stopped; `aborted` until `end` says otherwise. */
   get ended(): ReportExplore['ended'] {
@@ -53,6 +61,11 @@ export class ExploreState {
   /** The agent's closing assessment, once it gave one. */
   get summary(): string | undefined {
     return this.#summary;
+  }
+
+  /** The index of the step in progress, if one is open. */
+  get openStep(): number | undefined {
+    return this.#open?.index;
   }
 
   /** Registers a listener for every change from here on. */
@@ -110,12 +123,19 @@ export class ExploreState {
     return step;
   }
 
-  /** Records one finding against the step in progress, with its evidence screenshot's artifact id when one was kept. */
-  addFinding(input: FindingInput): ReportExploreFinding {
+  /**
+   * Records one finding against the step it was reported in, the step in
+   * progress unless given, with its evidence screenshot's artifact id when
+   * one was kept. Refused once the record is closed, as the verdict is
+   * already given.
+   */
+  addFinding(input: FindingInput, reportedIn: { readonly step: number | undefined } = { step: this.openStep }): ReportExploreFinding {
+    if (this.#closed) throw new Error('the exploration is over; no finding can be recorded');
+    const { step } = reportedIn;
     const finding: ReportExploreFinding = {
       id: uuidv7(this.now()),
       index: this.findings.length,
-      ...(this.#open === undefined ? {} : { step: this.#open.index }),
+      ...(step === undefined ? {} : { step }),
       kind: input.kind,
       severity: input.severity,
       title: clip(input.title, MAX_TITLE_CHARS),
@@ -137,6 +157,16 @@ export class ExploreState {
     this.#ended = ended;
     this.#summary = summary === undefined || summary.trim() === '' ? undefined : clip(summary, MAX_SUMMARY_CHARS);
     this.#notify({ phase: 'finished', ended, summary: this.#summary });
+  }
+
+  /** Whether the record takes no more findings. */
+  get closed(): boolean {
+    return this.#closed;
+  }
+
+  /** Takes no more findings: the exploration is over, however it ended. */
+  close(): void {
+    this.#closed = true;
   }
 
   get issues(): readonly ReportExploreFinding[] {
@@ -167,6 +197,7 @@ export class ExploreState {
       budgets: { maxSteps: this.budgets.maxSteps, timeoutMs: this.budgets.timeoutMs },
       ended: this.#ended,
       ...(this.#summary === undefined ? {} : { summary: this.#summary }),
+      ...(this.change === undefined ? {} : { change: { ...this.change } }),
       steps: [...this.steps],
       findings: [...this.findings],
     };

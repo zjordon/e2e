@@ -1,25 +1,28 @@
 import { describe, expect, it, vi } from 'vitest';
 import { z } from 'zod';
-import { defineEngine, EngineError, type EngineHandle, LOCATOR_ACTION_KINDS, TestError } from '../../src/engine/index.ts';
-import { createEngineSession } from '../../src/engine/session.ts';
-import { resolveConfig } from '../../src/config/resolve.ts';
-import { credentials, secrets, setSecretRegistry } from '../../src/secrets.ts';
+import { defineEngine, EngineError, type EngineHandle, LOCATOR_ACTION_KINDS, TestError } from '@e2e-dev/core/lib/engine/index';
+import { createEngineSession } from '@e2e-dev/core/lib/engine/session';
+import { resolveConfig } from '../../src/config/resolve-run.ts';
+import { credentials, secrets, setSecretRegistry } from '@e2e-dev/core/lib/secrets';
 import { expect as expectFixture } from '../../src/expect/index.ts';
-import { Deadline } from '../../src/internal/time.ts';
-import { AttemptBudget } from '../../src/run/budget.ts';
-import { createFixtures } from '../../src/run/fixtures.ts';
-import { StepRecorder } from '../../src/run/steps.ts';
-import { WorkerModels } from '../../src/run/worker-models.ts';
-import type { StepExecutor } from '../../src/agent/executor.ts';
-import { defineTool, getToolContext } from '../../src/agent/tool.ts';
-import type { E2EConfig, TargetApp } from '../../src/types.ts';
+import { Deadline } from '@e2e-dev/core/lib/internal/time';
+import { AttemptBudget } from '@e2e-dev/core/lib/run/budget';
+import { createFixtures } from '@e2e-dev/core/lib/run/fixtures';
+import { StepRecorder } from '@e2e-dev/core/lib/run/steps';
+import { WorkerModels } from '@e2e-dev/core/lib/run/worker-models';
+import type { StepExecutor } from '@e2e-dev/core/lib/agent/executor';
+import { defineTool, getToolContext } from '@e2e-dev/core/lib/agent/tool';
+import type { TargetApp } from '@e2e-dev/core/lib/types';
+import type { E2EConfig } from '../../src/run-types.ts';
 import { installFakeLoopModel } from '../helpers/fake-loop-model.ts';
 import { extracted, fakeCalls, installFakeModel, judgment, notFound } from '../helpers/fake-model.ts';
 import { snapshot } from '../helpers/snapshot.ts';
+import { locatorInternals } from '@e2e-dev/core/lib/locator/screen';
+import type { Locator, Screen } from '@e2e-dev/core/lib/types';
 
 /** A real fixture graph with an in-memory engine and no runner process or model provider. */
 function runtime(engine: EngineHandle, overrides: Partial<E2EConfig> = {}, app?: TargetApp) {
-  const config = resolveConfig({ targets: [{ name: 'fake', platform: 'custom', engine, ...(app === undefined ? {} : { app }) }], cache: 'off', ...overrides }, {
+  const config = resolveConfig({ targets: [{ name: 'fake', engine, ...(app === undefined ? {} : { app }) }], cache: 'off', ...overrides }, {
     projectRoot: process.cwd(), env: {},
   });
   const signal = new AbortController().signal;
@@ -28,7 +31,7 @@ function runtime(engine: EngineHandle, overrides: Partial<E2EConfig> = {}, app?:
   const { fixtures } = createFixtures({
     config, target: config.targets[0]!, session: createEngineSession({ engine, targetName: 'fake' }),
     steps, budget: new AttemptBudget(signal, new Deadline(10_000)), runId: 'run', attemptId: 'attempt',
-    attempt: { testId: 'test', attemptId: 'attempt', index: 0, signal, memory: new Map() },
+    attempt: { testId: 'test', attemptId: 'attempt', titlePath: [], index: 0, signal, memory: new Map() },
     artifacts: { dir: '/tmp', register: registerArtifact, link: () => 'artifact' }, priorSteps: () => steps.completed(),
     agentContext: undefined, saveSession: undefined,
     models: new WorkerModels(() => {}),
@@ -36,14 +39,15 @@ function runtime(engine: EngineHandle, overrides: Partial<E2EConfig> = {}, app?:
   return { fixtures, steps, config, registerArtifact };
 }
 
-const empty = () => defineEngine({ name: 'fake', version: '1', spiVersion: 1, observe: async () => snapshot([]) });
+const empty = () => defineEngine({ name: 'fake', version: '1', spiVersion: 1, platform: 'custom', observe: async () => snapshot([]) });
 
 describe('explicit screenshot secrecy', () => {
-  it.each(['static', 'provider'] as const)('captures before a %s secret fill and denies capture and registration afterward', async (source) => {
+  it.each(['static', 'provider'] as const)('captures before and after a %s secret fill, with the secret kept out of the steps', async (source) => {
     const sentinel = 'synthetic-screenshot-secret-2718';
     const screenshot = vi.fn(async () => 'screenshots/evidence.png');
     let filled: string | undefined;
     const engine = defineEngine({
+      platform: 'custom',
       name: 'fake', version: '1', spiVersion: 1,
       observe: async () => snapshot([{ ref: { id: 'echo', revision: '' }, role: 'status', text: filled ?? '' }]),
       locate: async () => [{ ref: { id: 'password', revision: '' }, role: 'textbox', states: { secure: true } }],
@@ -56,7 +60,7 @@ describe('explicit screenshot secrecy', () => {
     });
     setSecretRegistry(config);
     try {
-      await expect(fixtures.app.screenshot('before-fill')).resolves.toBe('screenshots/evidence.png');
+      await expect(fixtures.app.screenshot('before-fill')).resolves.toBe('/tmp/screenshots/evidence.png');
       expect(screenshot).toHaveBeenCalledExactlyOnceWith('before-fill', expect.any(Object));
       expect(registerArtifact).toHaveBeenCalledExactlyOnceWith('screenshot', 'screenshots/evidence.png');
       screenshot.mockClear();
@@ -64,14 +68,10 @@ describe('explicit screenshot secrecy', () => {
 
       await fixtures.screen.getByRole('textbox').fill(credentials.user('member').password);
       expect(filled).toBe(sentinel);
-      await expect(fixtures.app.screenshot('after-fill')).rejects.toMatchObject({
-        code: 'POLICY_DENIED', category: 'configuration',
-      });
-      expect(screenshot).not.toHaveBeenCalled();
-      expect(registerArtifact).not.toHaveBeenCalled();
-      expect(steps.all().at(-1)).toMatchObject({
-        api: 'app.screenshot', status: 'failed', artifacts: [], error: { code: 'POLICY_DENIED' },
-      });
+      await expect(fixtures.app.screenshot('after-fill')).resolves.toBe('/tmp/screenshots/evidence.png');
+      expect(screenshot).toHaveBeenCalledExactlyOnceWith('after-fill', expect.any(Object));
+      expect(registerArtifact).toHaveBeenCalledExactlyOnceWith('screenshot', 'screenshots/evidence.png');
+      expect(steps.all().at(-1)).toMatchObject({ api: 'app.screenshot', status: 'passed' });
       expect(JSON.stringify(steps.all())).not.toContain(sentinel);
     } finally {
       setSecretRegistry(undefined);
@@ -81,6 +81,7 @@ describe('explicit screenshot secrecy', () => {
   it('still captures when a credential provider fails before supplying a secret', async () => {
     const screenshot = vi.fn(async () => 'screenshots/evidence.png');
     const { fixtures, config, registerArtifact } = runtime(defineEngine({
+      platform: 'custom',
       name: 'fake', version: '1', spiVersion: 1, artifacts: { screenshot },
     }), {
       credentials: { member: { username: 'ada', password: async () => '' } },
@@ -90,7 +91,7 @@ describe('explicit screenshot secrecy', () => {
       await expect(fixtures.screen.getByRole('textbox').fill(credentials.user('member').password)).rejects.toMatchObject({
         code: 'AUTH_CREDENTIAL_UNAVAILABLE',
       });
-      await expect(fixtures.app.screenshot()).resolves.toBe('screenshots/evidence.png');
+      await expect(fixtures.app.screenshot()).resolves.toBe('/tmp/screenshots/evidence.png');
       expect(screenshot).toHaveBeenCalledOnce();
       expect(registerArtifact).toHaveBeenCalledExactlyOnceWith('screenshot', 'screenshots/evidence.png');
     } finally {
@@ -101,9 +102,10 @@ describe('explicit screenshot secrecy', () => {
   it.each([
     ['1234', 'four characters'],
     ['🔐🔐🔐', 'three emoji, six UTF-16 units'],
-  ])('refuses a provider value under 6 code points (%s, %s) at fill time with the unavailable code, pixels untainted', async (value) => {
+  ])('refuses a provider value under 6 code points (%s, %s) at fill time with the unavailable code', async (value) => {
     const screenshot = vi.fn(async () => 'screenshots/evidence.png');
     const { fixtures, config } = runtime(defineEngine({
+      platform: 'custom',
       name: 'fake', version: '1', spiVersion: 1, artifacts: { screenshot },
     }), {
       credentials: { member: { username: 'ada', password: async () => value } },
@@ -114,7 +116,7 @@ describe('explicit screenshot secrecy', () => {
         code: 'AUTH_CREDENTIAL_UNAVAILABLE',
         message: expect.stringContaining('at least 6 characters (code points)'),
       });
-      await expect(fixtures.app.screenshot()).resolves.toBe('screenshots/evidence.png');
+      await expect(fixtures.app.screenshot()).resolves.toBe('/tmp/screenshots/evidence.png');
     } finally {
       setSecretRegistry(undefined);
     }
@@ -122,11 +124,12 @@ describe('explicit screenshot secrecy', () => {
 });
 
 describe('generic secrets', () => {
-  it('fills a config.secrets value into a plain textbox, redacts it from steps, and taints the session', async () => {
+  it('fills a config.secrets value into a plain textbox and redacts it from steps', async () => {
     const apiKey = 'sk_live_generic_2718';
     let filled: string | undefined;
     const screenshot = vi.fn(async () => 'screenshots/evidence.png');
     const engine = defineEngine({
+      platform: 'custom',
       name: 'fake', version: '1', spiVersion: 1,
       observe: async () => snapshot([{ ref: { id: 'echo', revision: '' }, role: 'status', text: filled ?? '' }]),
       locate: async () => [{ ref: { id: 'key', revision: '' }, role: 'textbox', name: 'API key' }],
@@ -142,7 +145,6 @@ describe('generic secrets', () => {
       expect(JSON.stringify(handle)).not.toContain(apiKey);
       await fixtures.screen.getByLabel('API key').fill(handle);
       expect(filled).toBe(apiKey);
-      await expect(fixtures.app.screenshot('after-fill')).rejects.toMatchObject({ code: 'POLICY_DENIED' });
       expect(JSON.stringify(steps.all())).not.toContain(apiKey);
     } finally {
       setSecretRegistry(undefined);
@@ -152,6 +154,7 @@ describe('generic secrets', () => {
   it('fills a secret on a target without a site, such as a device whose URL is only a cache anchor', async () => {
     let filled: string | undefined;
     const engine = defineEngine({
+      platform: 'custom',
       name: 'fake', version: '1', spiVersion: 1,
       observe: async () => snapshot([], { location: 'app://device/com.example.app/Sign%20In' }),
       locate: async () => [{ ref: { id: 'key', revision: '' }, role: 'textbox', name: 'API key' }],
@@ -171,6 +174,7 @@ describe('generic secrets', () => {
   it('a deterministic fill is not gated by origin: a third-party sign-in page', async () => {
     let filled: string | undefined;
     const engine = defineEngine({
+      platform: 'custom',
       name: 'fake', version: '1', spiVersion: 1,
       observe: async () => snapshot([], { location: 'https://accounts.idp.test/' }),
       locate: async () => [{ ref: { id: 'key', revision: '' }, role: 'textbox', name: 'API key' }],
@@ -214,7 +218,7 @@ describe('explicit fixture operations', () => {
       get value(): number { return this.#value; }
     }
     const counter = new Counter();
-    const engine = defineEngine({ name: 'fake', version: '1', spiVersion: 1, fixtures: {
+    const engine = defineEngine({ name: 'fake', version: '1', spiVersion: 1, platform: 'custom', fixtures: {
       counter: (context) => context.fixture('counter', counter, { increment: { kind: 'resource' } }),
     } });
     const { fixtures, steps } = runtime(engine);
@@ -248,7 +252,7 @@ describe('explicit fixture operations', () => {
       set counter(value: Counter) { this.#counter = value; }
     }
     const original = new Gadget();
-    const engine = defineEngine({ name: 'fake', version: '1', spiVersion: 1, fixtures: {
+    const engine = defineEngine({ name: 'fake', version: '1', spiVersion: 1, platform: 'custom', fixtures: {
       gadget: (context) => context.fixture('gadget', original, {
         counter: { increment: { kind: 'resource' } },
         plain: {},
@@ -271,6 +275,7 @@ describe('explicit fixture operations', () => {
   it('opens the step before invoking a method, preserves sync accessors, and verifies contributed assertions', async () => {
     const accessor = () => ({ direct: true });
     const engine = defineEngine({
+      platform: 'custom',
       name: 'fake', version: '1', spiVersion: 1,
       fixtures: {
         gadget: (context) => context.fixture('gadget', context.expectable({
@@ -297,28 +302,46 @@ describe('explicit fixture operations', () => {
     expect(steps.all().map((step) => step.status)).toEqual(['passed', 'failed', 'passed']);
   });
 
+  it('reads the expression behind a locator of this screen, and refuses anything else naming the api', () => {
+    const engine = defineEngine({ name: 'fake', version: '1', spiVersion: 1, platform: 'custom', observe: async () => snapshot([]), fixtures: {
+      gadget: (context) => context.fixture('gadget', { expressionOf: (locator: Locator) => context.expressionOf('gadget.scope', locator) }, {}),
+    } });
+    const { fixtures } = runtime(engine);
+    const { gadget, screen } = fixtures as unknown as { gadget: { expressionOf(locator: unknown): unknown }; screen: Screen };
+    const row = screen.getByRole('row');
+    expect(gadget.expressionOf(row)).toBe(locatorInternals(row)?.expression);
+    expect(() => gadget.expressionOf({})).toThrowError(expect.objectContaining({ code: 'INVALID_LOCATOR', message: 'gadget.scope requires an e2e locator' }));
+    const other = runtime(engine).fixtures as unknown as { screen: Screen };
+    expect(() => gadget.expressionOf(other.screen.getByRole('row'))).toThrowError(
+      expect.objectContaining({ code: 'INVALID_LOCATOR', message: expect.stringContaining('gadget.scope requires a locator made by this screen') }),
+    );
+  });
+
   it('maps an EngineError a contributed method throws onto the runner taxonomy, and leaves other errors as thrown', async () => {
     const engine = defineEngine({
+      platform: 'custom',
       name: 'fake', version: '1', spiVersion: 1,
       fixtures: {
         gadget: (context) => context.fixture('gadget', {
           async lost(): Promise<void> { throw new EngineError('INVALID_STATE', 'appstate requires an active session', { retryable: false }); },
           async slow(): Promise<void> { throw new EngineError('OPERATION_TIMEOUT', 'appstate timed out', { retryable: false }); },
+          async wait(_pattern: string): Promise<void> { throw new EngineError('OPERATION_TIMEOUT', 'wait timed out', { retryable: false }); },
           async denied(): Promise<void> { throw new TestError('POLICY_DENIED', 'no'); },
           async plain(): Promise<void> { throw new Error('plain failure'); },
-        }, { lost: { kind: 'resource' }, slow: { kind: 'resource' }, denied: { kind: 'resource' }, plain: { kind: 'resource' } }),
+        }, { lost: { kind: 'resource' }, slow: { kind: 'resource' }, wait: { kind: 'resource', label: (pattern) => JSON.stringify(pattern) }, denied: { kind: 'resource' }, plain: { kind: 'resource' } }),
       },
     });
     const { fixtures } = runtime(engine);
-    const gadget = (fixtures as unknown as { gadget: Record<'lost' | 'slow' | 'denied' | 'plain', () => Promise<void>> }).gadget;
+    const gadget = (fixtures as unknown as { gadget: Record<'lost' | 'slow' | 'denied' | 'plain', () => Promise<void>> & { wait(pattern: string): Promise<void> } }).gadget;
     await expect(gadget.lost()).rejects.toMatchObject({ code: 'APP_NOT_OPEN', category: 'test', message: 'appstate requires an active session' });
     await expect(gadget.slow()).rejects.toMatchObject({ code: 'ACTION_FAILED', message: 'operation timed out in gadget.slow' });
+    await expect(gadget.wait('foo.css')).rejects.toMatchObject({ code: 'ACTION_FAILED', message: 'operation timed out in gadget.wait "foo.css"' });
     await expect(gadget.denied()).rejects.toMatchObject({ code: 'POLICY_DENIED' });
     await expect(gadget.plain()).rejects.toThrow('plain failure');
   });
 
   it('rejects a factory that returns a surface it did not declare through context.fixture', () => {
-    const engine = defineEngine({ name: 'undeclared', version: '1', spiVersion: 1, fixtures: {
+    const engine = defineEngine({ name: 'undeclared', version: '1', spiVersion: 1, platform: 'custom', fixtures: {
       gadget: () => ({ async capture() {} }),
     } });
     const { fixtures } = runtime(engine);
@@ -329,7 +352,7 @@ describe('explicit fixture operations', () => {
 
   it('rejects a factory that returns a surface another fixture declared', () => {
     let shared: object | undefined;
-    const engine = defineEngine({ name: 'aliased', version: '1', spiVersion: 1, fixtures: {
+    const engine = defineEngine({ name: 'aliased', version: '1', spiVersion: 1, platform: 'custom', fixtures: {
       gadget: (context) => {
         shared = context.fixture('gadget', { async capture() {} }, { capture: { kind: 'resource' } });
         return shared;
@@ -381,6 +404,7 @@ describe('model reasoning on step events', () => {
 
 describe('agent.extract', () => {
   const todos = () => defineEngine({
+    platform: 'custom',
     name: 'fake', version: '1', spiVersion: 1,
     observe: async () => snapshot(['Buy milk', 'Walk the dog', 'Ship it'].map((text, index) => ({
       ref: { id: `todo-${index}`, revision: '' }, role: 'listitem', text,
@@ -458,7 +482,7 @@ describe('project tool dispatch', () => {
 
   it('serializes grammar actions with project mutations and records failed tools accurately', async () => {
     const order: string[] = [];
-    const engine = defineEngine({ name: 'fake', version: '1', spiVersion: 1,
+    const engine = defineEngine({ name: 'fake', version: '1', spiVersion: 1, platform: 'custom',
       observe: async () => snapshot([{ ref: { id: 'button', revision: '' }, role: 'button' }]),
       actions: LOCATOR_ACTION_KINDS,
       perform: async () => { order.push('tap'); },
@@ -484,7 +508,7 @@ describe('project tool dispatch', () => {
 
   it('gives read-only tools the guarded observation capability', async () => {
     let path: string | undefined;
-    const engine = defineEngine({ name: 'fake', version: '1', spiVersion: 1,
+    const engine = defineEngine({ name: 'fake', version: '1', spiVersion: 1, platform: 'custom',
       observe: async () => snapshot([], { location: 'app://device/settings/general' }),
     });
     const model = installFakeLoopModel(({ turn }) => turn === 1
@@ -501,6 +525,221 @@ describe('project tool dispatch', () => {
     expect(path).toBe('/settings/general');
   });
 
+  it('reads only requested style values, redacts secrets, and uses no action slot', async () => {
+    const sentinel = 'style-secret-2718';
+    const read = vi.fn(async () => ({ color: sentinel, opacity: '0.5', content: sentinel }));
+    const engine = defineEngine({ name: 'fake', version: '1', spiVersion: 1, platform: 'custom',
+      observe: async () => snapshot([{ ref: { id: 'message', revision: '' }, role: 'status', text: 'Error' }]),
+      readStyle: read,
+    });
+    let result: unknown;
+    const model = installFakeLoopModel(({ turn }) => turn === 1
+      ? [{ toolName: 'inspect', input: {} }]
+      : [{ toolName: 'complete_step', input: { status: 'passed', summary: 'looked' } }]);
+    const tools = { inspect: defineTool({ inputSchema: z.object({}), execute: async (_input, options) => {
+      const context = getToolContext(options);
+      await context.observe();
+      result = await context.read({ id: '#message' }, { style: ['color', 'opacity'] });
+      return result;
+    } }, { mutates: false }) };
+    const { fixtures, steps, config } = runtime(engine, {
+      credentials: { member: { username: 'ada', password: sentinel } }, agents: { default: { tools, model } },
+    });
+    setSecretRegistry(config);
+    try {
+      await fixtures.agent.act('inspect');
+      expect(result).toEqual({ style: { color: '<secret:member.password>', opacity: '0.5' } });
+      expect(read).toHaveBeenCalledExactlyOnceWith(
+        { id: 'message', revision: expect.any(String) }, ['color', 'opacity'], expect.objectContaining({ origin: 'agent' }),
+      );
+      expect(steps.all()[0]?.metrics?.actionSteps).toBe(0);
+      expect(steps.all()[0]?.events.find((event) => event.name === 'readStyle')).toMatchObject({
+        kind: 'observation', status: 'passed', detail: 'style: color, opacity',
+      });
+      expect(JSON.stringify(steps.all())).not.toContain(sentinel);
+    } finally {
+      setSecretRegistry(undefined);
+    }
+  });
+
+  it('denies property reads inside a mutating project tool before reaching the engine', async () => {
+    const read = vi.fn(async () => ({ color: 'red' }));
+    const engine = defineEngine({ name: 'fake', version: '1', spiVersion: 1, platform: 'custom', observe: async () => snapshot([]), readStyle: read });
+    let failure: unknown;
+    const model = installFakeLoopModel(({ turn }) => turn === 1
+      ? [{ toolName: 'inspect', input: {} }]
+      : [{ toolName: 'complete_step', input: { status: 'passed', summary: 'denied' } }]);
+    const tools = { inspect: defineTool({ inputSchema: z.object({}), execute: async (_input, options) => {
+      try { await getToolContext(options).read({ id: 'message' }, { style: ['color'] }); }
+      catch (cause) { failure = cause; }
+      return 'done';
+    } }, { mutates: true }) };
+    await runtime(engine, { agents: { default: { tools, model } } }).fixtures.agent.act('inspect');
+    expect(failure).toMatchObject({ code: 'POLICY_DENIED' });
+    expect(read).not.toHaveBeenCalled();
+  });
+
+  it('refuses missing and old observation ids and reads behind queued observations', async () => {
+    let generation = 0;
+    const read = vi.fn(async () => ({ color: 'red' }));
+    const engine = defineEngine({ name: 'fake', version: '1', spiVersion: 1, platform: 'custom',
+      observe: async () => snapshot([{ ref: { id: `message-${++generation}`, revision: '' }, role: 'status', text: 'Error' }]), readStyle: read,
+    });
+    const failures: unknown[] = [];
+    const executor: StepExecutor = { name: 'test', async runStep(context) {
+      const first = await context.observe({ tree: true });
+      const old = first.tree!.id;
+      const fresh = context.observe({ tree: true });
+      const pending = context.read({ id: old }, { style: ['color'] }).catch((cause: unknown) => failures.push(cause));
+      const latest = await fresh;
+      await pending;
+      await context.read({ id: 'absent' }, { style: ['color'] }).catch((cause: unknown) => failures.push(cause));
+      await context.read({ id: latest.tree!.id }, { style: ['color'] });
+      return { status: 'passed', summary: 'looked' };
+    } };
+    await runtime(engine, { agents: { default: { executor } } }).fixtures.agent.act('inspect');
+    expect(failures).toEqual([expect.objectContaining({ code: 'LOCATOR_NOT_FOUND' }), expect.objectContaining({ code: 'LOCATOR_NOT_FOUND' })]);
+    expect(read).toHaveBeenCalledOnce();
+  });
+
+  it('denies reads on an engine without readStyle', async () => {
+    let failure: unknown;
+    const engine = defineEngine({ name: 'fake', version: '1', spiVersion: 1, platform: 'custom',
+      observe: async () => snapshot([{ ref: { id: 'message', revision: '' }, role: 'status' }]),
+    });
+    const executor: StepExecutor = { name: 'test', async runStep(context) {
+      await context.observe();
+      await context.read({ id: 'message' }, { style: ['color'] }).catch((cause: unknown) => { failure = cause; });
+      return { status: 'passed', summary: 'looked' };
+    } };
+    await runtime(engine, { agents: { default: { executor } } }).fixtures.agent.act('inspect');
+    expect(failure).toMatchObject({ code: 'POLICY_DENIED', message: expect.stringContaining('computed styles') });
+  });
+
+  it.each(['before', 'after'] as const)('refuses a value when the step deadline expires %s the engine read', async (expires) => {
+    const past = Date.now() + 5_000;
+    const clock = vi.spyOn(Date, 'now');
+    let failure: unknown;
+    let value: unknown;
+    const readStyle = vi.fn(async () => {
+      if (expires === 'after') clock.mockReturnValue(past);
+      return { color: 'rgb(255, 0, 0)' };
+    });
+    const engine = defineEngine({ name: 'fake', version: '1', spiVersion: 1, platform: 'custom',
+      observe: async () => snapshot([{ ref: { id: 'message', revision: '' }, role: 'status' }]), readStyle,
+    });
+    const executor: StepExecutor = { name: 'test', async runStep(context) {
+      await context.observe();
+      if (expires === 'before') clock.mockReturnValue(past);
+      try { value = await context.read({ id: 'message' }, { style: ['color'] }); }
+      catch (cause) { failure = cause; }
+      return { status: 'passed', summary: 'looked' };
+    } };
+    try {
+      const { fixtures, steps } = runtime(engine, { agents: { default: { executor } } });
+      await expect(fixtures.agent.act('read within the deadline', { timeout: 1_000 })).rejects.toMatchObject({ code: 'STEP_TIMEOUT' });
+      expect(failure).toMatchObject({ code: 'STEP_TIMEOUT' });
+      expect(value).toBeUndefined();
+      expect(readStyle).toHaveBeenCalledTimes(expires === 'before' ? 0 : 1);
+      if (expires === 'after') {
+        expect(steps.all()[0]?.events.find((event) => event.name === 'readStyle')).toMatchObject({ status: 'failed', code: 'STEP_TIMEOUT' });
+      }
+    } finally { clock.mockRestore(); }
+  });
+
+  it.each([
+    { label: 'operation timeout near the deadline', remainingMs: 50, code: 'OPERATION_TIMEOUT', expected: 'STEP_TIMEOUT', event: 'STEP_TIMEOUT' },
+    { label: 'stale node after the deadline', remainingMs: -50, code: 'NODE_STALE', expected: 'STEP_TIMEOUT', event: 'STEP_TIMEOUT' },
+    { label: 'operation timeout with time remaining', remainingMs: 1_000, code: 'OPERATION_TIMEOUT', expected: 'ACTION_FAILED', event: 'OPERATION_TIMEOUT' },
+    { label: 'stale node with time remaining', remainingMs: 1_000, code: 'NODE_STALE', expected: 'LOCATOR_NOT_FOUND', event: 'LOCATOR_NOT_FOUND' },
+  ] as const)('accounts for a rejected style read: $label', async ({ remainingMs, code, expected, event }) => {
+    const clock = vi.spyOn(Date, 'now');
+    let rejectsAt = 0;
+    let failure: unknown;
+    const engine = defineEngine({ name: 'fake', version: '1', spiVersion: 1, platform: 'custom',
+      observe: async () => snapshot([{ ref: { id: 'message', revision: '' }, role: 'status' }]),
+      readStyle: async () => {
+        clock.mockReturnValue(rejectsAt);
+        throw new EngineError(code, 'style read failed', { retryable: false });
+      },
+    });
+    const executor: StepExecutor = { name: 'test', async runStep(context) {
+      await context.observe();
+      rejectsAt = Date.now() + context.budgets.remainingMs() - remainingMs;
+      try { await context.read({ id: 'message' }, { style: ['color'] }); }
+      catch (cause) { failure = cause; }
+      return { status: 'passed', summary: 'caught the read failure' };
+    } };
+    try {
+      const { fixtures, steps } = runtime(engine, { agents: { default: { executor } } });
+      const act = fixtures.agent.act('handle a rejected style read', { timeout: 5_000 });
+      if (expected === 'STEP_TIMEOUT') await expect(act).rejects.toMatchObject({ code: expected });
+      else await act;
+      expect(failure).toMatchObject({ code: expected });
+      expect(steps.all()[0]?.events.find((entry) => entry.name === 'readStyle')).toMatchObject({ status: 'failed', code: event });
+    } finally { clock.mockRestore(); }
+  });
+
+  it('fails closed when the engine omits a requested property', async () => {
+    let failure: unknown;
+    const engine = defineEngine({ name: 'fake', version: '1', spiVersion: 1, platform: 'custom',
+      observe: async () => snapshot([{ ref: { id: 'message', revision: '' }, role: 'status' }]),
+      readStyle: async () => ({}),
+    });
+    const executor: StepExecutor = { name: 'test', async runStep(context) {
+      await context.observe();
+      await context.read({ id: 'message' }, { style: ['color'] }).catch((cause: unknown) => { failure = cause; });
+      return { status: 'passed', summary: 'looked' };
+    } };
+    const { fixtures, steps } = runtime(engine, { agents: { default: { executor } } });
+    await fixtures.agent.act('inspect');
+    expect(failure).toMatchObject({ code: 'APP_UNREACHABLE', message: expect.stringContaining('returned no string for "color"') });
+    expect(steps.all()[0]?.events.find((event) => event.name === 'readStyle')).toMatchObject({ status: 'failed', code: 'ENGINE_FAILURE' });
+  });
+
+  it('preserves complete style values that resemble a secret prefix', async () => {
+    let value: unknown;
+    let failure: unknown;
+    const read = vi.fn(async () => ({ opacity: '0.5' }));
+    const engine = defineEngine({ name: 'fake', version: '1', spiVersion: 1, platform: 'custom',
+      observe: async () => snapshot([{ ref: { id: 'message', revision: '' }, role: 'status' }]), readStyle: read,
+    });
+    const executor: StepExecutor = { name: 'test', async runStep(context) {
+      await context.observe();
+      await context.read({ id: 'message' }, { style: ['content'] } as never).catch((cause: unknown) => { failure = cause; });
+      value = await context.read({ id: 'message' }, { style: ['opacity'] });
+      return { status: 'passed', summary: 'looked' };
+    } };
+    const { fixtures, config } = runtime(engine, {
+      secrets: { prefix: '0.5abc' }, agents: { default: { executor } },
+    });
+    setSecretRegistry(config);
+    try {
+      await fixtures.agent.act('inspect');
+      expect(failure).toMatchObject({ code: 'INVALID_ARGUMENT' });
+      expect(read).toHaveBeenCalledOnce();
+      expect(value).toEqual({ style: { opacity: '0.5' } });
+    } finally { setSecretRegistry(undefined); }
+  });
+
+  it("hands an executor the engine's measured keyboard state, and nothing when the engine measured none", async () => {
+    const measured: (boolean | undefined)[] = [];
+    let reported: boolean | undefined;
+    const engine = defineEngine({ name: 'fake', version: '1', spiVersion: 1, platform: 'custom',
+      observe: async () => snapshot([], reported === undefined ? {} : { keyboardVisible: reported }),
+    });
+    const executor: StepExecutor = { name: 'test', async runStep(context) {
+      measured.push((await context.observe()).keyboardVisible);
+      return { status: 'passed', summary: 'looked' };
+    } };
+    const { fixtures } = runtime(engine, { agents: { default: { executor } } });
+    for (const state of [undefined, true, false]) {
+      reported = state;
+      await fixtures.agent.act('look');
+    }
+    expect(measured).toEqual([undefined, true, false]);
+  });
+
 });
 
 describe('press key grammar', () => {
@@ -509,6 +748,7 @@ describe('press key grammar', () => {
     const locates: number[] = [];
     const performed: string[] = [];
     const engine = defineEngine({
+      platform: 'custom',
       name: 'fake', version: '1', spiVersion: 1,
       observe: async () => snapshot([{ ref: { id: 'field', revision: '' }, role: 'textbox', name: 'Name' }]),
       locate: async () => { locates.push(1); return [{ ref: { id: 'field', revision: '' }, role: 'textbox', name: 'Name' }]; },
@@ -569,6 +809,7 @@ describe('app steering hooks', () => {
   function steerable(app: TargetApp) {
     const calls: string[] = [];
     const engine = defineEngine({
+      platform: 'custom',
       name: 'fake', version: '1', spiVersion: 1,
       observe: async () => snapshot([]),
       session: {
@@ -589,6 +830,19 @@ describe('app steering hooks', () => {
     expect(steps.all().map((step) => step.api)).toEqual(['app.restart', 'app.clearState']);
   });
 
+  it('baseUrl has no trailing slash, so a template joins a path onto it; app.open still resolves against the base path', async () => {
+    const origin = steerable({ url: 'http://127.0.0.1:4599' });
+    expect(runtime(origin.engine, {}, origin.app).fixtures.app.baseUrl).toBe('http://127.0.0.1:4599');
+    const nested = steerable({ url: 'http://127.0.0.1:4599/app/' });
+    const { fixtures } = runtime(nested.engine, {}, nested.app);
+    expect(fixtures.app.baseUrl).toBe('http://127.0.0.1:4599/app');
+    expect(`${fixtures.app.baseUrl}/api/hooks`).toBe('http://127.0.0.1:4599/app/api/hooks');
+    await fixtures.app.open();
+    await fixtures.app.open('settings');
+    expect(nested.calls).toEqual(['open http://127.0.0.1:4599/app/', 'open http://127.0.0.1:4599/app/settings']);
+    expect(runtime(empty()).fixtures.app.baseUrl).toBeUndefined();
+  });
+
   it('reopen nothing on a surface without an address', async () => {
     const { engine, calls, app } = steerable({});
     const { fixtures } = runtime(engine, {}, app);
@@ -597,13 +851,17 @@ describe('app steering hooks', () => {
     expect(calls).toEqual(['restart', 'reset']);
   });
 
-  /** A device: no address, no `open`, a pinned app `restart` launches fresh. */
-  function device(pinned = true) {
+  /** A device: no address, no `open`, a pinned app `restart` launches fresh, and links it opens; `links: false` is a desktop app's engine, which opens none. */
+  function device(pinned = true, links = true) {
     const calls: string[] = [];
     const engine = defineEngine({
+      platform: 'custom',
       name: 'fake', version: '1', spiVersion: 1,
       observe: async () => snapshot([]),
-      session: pinned ? { restart: async () => { calls.push('restart'); } } : {},
+      session: {
+        ...(pinned ? { restart: async () => { calls.push('restart'); } } : {}),
+        ...(links ? { openLink: async () => { calls.push('openLink'); } } : {}),
+      },
     });
     return { engine, calls };
   }
@@ -626,6 +884,15 @@ describe('app steering hooks', () => {
     expect(calls).toEqual([]);
   });
 
+  it('app.open(path) on an engine that opens no links is APP_URL_REQUIRED and names no device', async () => {
+    const { engine, calls } = device(true, false);
+    const { fixtures } = runtime(engine);
+    const refused = await fixtures.app.open('/settings').then(() => undefined, (error: unknown) => error);
+    expect(refused).toMatchObject({ code: 'APP_URL_REQUIRED', message: expect.stringContaining('takes no path') });
+    expect(String((refused as Error).message)).not.toContain('device');
+    expect(calls).toEqual([]);
+  });
+
   it('app.open() on an engine with no relaunch hook is UNSUPPORTED_CAPABILITY and says why', async () => {
     const { engine } = device(false);
     const { fixtures } = runtime(engine);
@@ -638,6 +905,7 @@ describe('app steering hooks', () => {
   it("app.open() keeps the engine's own reason it cannot launch", async () => {
     const reason = 'launching the app needs the build installed first with device.installApp()';
     const engine = defineEngine({
+      platform: 'custom',
       name: 'fake', version: '1', spiVersion: 1,
       observe: async () => snapshot([]),
       session: { restart: async () => { throw new EngineError('UNSUPPORTED_CAPABILITY', reason, { retryable: false }); } },
@@ -652,49 +920,100 @@ describe('coordinate input', () => {
   function pointer(options: { rect?: false; hidden?: true } = {}) {
     const performed: string[] = [];
     const performedAt: string[] = [];
+    const pointTimeouts: number[] = [];
     const locates: number[] = [];
+    const observes: number[] = [];
     const node = {
       ref: { id: 'pad', revision: '' }, role: 'img', name: 'Pad',
       ...(options.rect === false ? {} : { rect: box }),
       ...(options.hidden === true ? { states: { hidden: true } } : {}),
     };
     const engine = defineEngine({
+      platform: 'custom',
       name: 'fake', version: '1', spiVersion: 1,
-      observe: async () => snapshot([node]),
+      observe: async () => { observes.push(1); return snapshot([node]); },
       locate: async () => { locates.push(1); return [node]; },
       actions: ['tap', 'scrollIntoView'],
       perform: async (_ref, action) => { performed.push(action.kind); },
-      pointerActions: ['tap', 'swipeTo'],
-      performAt: async (point, action) => {
+      pointerActions: ['tap', 'doubleTap', 'swipeTo'],
+      performAt: async (point, action, operation) => {
+        pointTimeouts.push(operation.timeoutMs);
         const duration = action.kind === 'swipeTo' && action.durationMs !== undefined ? ` for ${action.durationMs}ms` : '';
         const path = action.kind === 'swipeTo' ? ` -> ${action.target.x},${action.target.y}${duration}` : '';
         performedAt.push(`${action.kind} @ ${point.x},${point.y}${path}`);
       },
     });
-    return { engine, performed, performedAt, locates };
+    return { engine, performed, performedAt, locates, pointTimeouts, observes };
   }
 
   it('screen.tapAt dispatches a pointer tap at the viewport point, with no locate, and records the step', async () => {
-    const { engine, performedAt, locates } = pointer();
+    const { engine, performedAt, locates, observes } = pointer();
     const { fixtures, steps } = runtime(engine);
     await fixtures.screen.tapAt({ x: 12.5, y: 40 });
     expect(performedAt).toEqual(['tap @ 12.5,40']);
     expect(locates).toEqual([]);
+    expect(observes).toEqual([]);
     expect(steps.all().at(-1)).toMatchObject({ kind: 'screen', api: 'screen.tapAt', label: '(12.5, 40)', status: 'passed' });
+  });
+
+  it('resolves percentages against one viewport read and labels the step as written', async () => {
+    // The fake engine's viewport is 1280 by 720 (tests/helpers/snapshot.ts).
+    const { engine, performedAt, observes } = pointer();
+    const { fixtures, steps } = runtime(engine);
+    await fixtures.screen.tapAt({ x: '50%', y: '25%' });
+    const step = steps.all().at(-1);
+    expect(step).toMatchObject({ api: 'screen.tapAt', label: '(50%, 25%)', status: 'passed' });
+    expect(step?.events).toContainEqual(expect.objectContaining({ kind: 'engine', detail: 'tap at (640, 180)' }));
+    expect(observes).toEqual([1]);
+    await fixtures.screen.doubleTapAt({ x: '12.5%', y: 40 });
+    await fixtures.screen.tapAt({ x: '100%', y: '100%' });
+    await fixtures.screen.swipe({ from: { x: '50%', y: '90%' }, to: { x: '50%', y: 72 } });
+    expect(performedAt).toEqual(['tap @ 640,180', 'doubleTap @ 160,40', 'tap @ 1279,719', 'swipeTo @ 640,648 -> 640,72']);
+    expect(observes).toEqual([1, 1, 1, 1]);
+  });
+
+  it('refuses a malformed or out-of-range percentage before reading the screen', async () => {
+    const { engine, performedAt, observes } = pointer();
+    const { fixtures } = runtime(engine);
+    for (const x of ['50', '120%', '-5%', '1e2%']) {
+      await expect(fixtures.screen.tapAt({ x, y: 1 } as never)).rejects.toMatchObject({
+        code: 'INVALID_ARGUMENT', message: `tapAt takes a percentage from '0%' through '100%', got ${JSON.stringify(x)}`,
+      });
+    }
+    expect(observes).toEqual([]);
+    expect(performedAt).toEqual([]);
+  });
+
+  it('screen.doubleTapAt dispatches a bare double tap and records the step', async () => {
+    const { engine, performedAt, locates, pointTimeouts } = pointer();
+    const { fixtures, steps } = runtime(engine, { actionTimeout: 5_000 });
+    await fixtures.screen.doubleTapAt({ x: 12.5, y: 40 }, { timeout: 1_000 });
+    expect(performedAt).toEqual(['doubleTap @ 12.5,40']);
+    expect(pointTimeouts[0]).toBeGreaterThan(0);
+    expect(pointTimeouts[0]).toBeLessThanOrEqual(1_000);
+    expect(locates).toEqual([]);
+    expect(steps.all().at(-1)).toMatchObject({
+      kind: 'screen', api: 'screen.doubleTapAt', label: '(12.5, 40)', status: 'passed',
+    });
   });
 
   it('rejects a point off the plane and an unknown option before any engine call', async () => {
     const { engine, performedAt } = pointer();
     const { fixtures } = runtime(engine);
-    for (const point of [{ x: Number.NaN, y: 1 }, { x: Number.POSITIVE_INFINITY, y: 1 }, { x: 1 }, { x: '1', y: 2 }, undefined]) {
-      await expect(fixtures.screen.tapAt(point as never)).rejects.toMatchObject({
-        code: 'INVALID_ARGUMENT', message: 'tapAt requires a point { x, y } of finite numbers',
+    for (const method of ['tapAt', 'doubleTapAt'] as const) {
+      for (const point of [{ x: Number.NaN, y: 1 }, { x: Number.POSITIVE_INFINITY, y: 1 }, { x: 1 }, { x: true, y: 2 }, undefined]) {
+        await expect(fixtures.screen[method](point as never)).rejects.toMatchObject({
+          code: 'INVALID_ARGUMENT', message: `${method} requires a point { x, y } of finite numbers or percentages`,
+        });
+      }
+      await expect(fixtures.screen[method]({ x: '1', y: 2 } as never)).rejects.toMatchObject({
+        code: 'INVALID_ARGUMENT', message: `${method} takes a percentage from '0%' through '100%', got "1"`,
       });
+      await expect(fixtures.screen[method]({ x: -1, y: 0 })).rejects.toMatchObject({
+        code: 'INVALID_ARGUMENT', message: `${method} requires a point { x, y } of non-negative numbers`,
+      });
+      await expect(fixtures.screen[method]({ x: 1, y: 1 }, { force: true } as never)).rejects.toMatchObject({ code: 'INVALID_ARGUMENT' });
     }
-    await expect(fixtures.screen.tapAt({ x: -1, y: 0 })).rejects.toMatchObject({
-      code: 'INVALID_ARGUMENT', message: 'tapAt requires a point { x, y } of non-negative numbers',
-    });
-    await expect(fixtures.screen.tapAt({ x: 1, y: 1 }, { force: true } as never)).rejects.toMatchObject({ code: 'INVALID_ARGUMENT' });
     expect(() => fixtures.screen.getByLabel('Pad').tap({ position: { x: -1, y: 0 } })).toThrow(
       expect.objectContaining({ code: 'INVALID_ARGUMENT', message: 'tap position requires a point { x, y } of non-negative numbers' }),
     );
@@ -703,9 +1022,11 @@ describe('coordinate input', () => {
 
   it('fails UNSUPPORTED_CAPABILITY without a pointer tap, before the locator is resolved', async () => {
     const locates: number[] = [];
+    const observes: number[] = [];
     const engine = defineEngine({
+      platform: 'custom',
       name: 'fake', version: '1', spiVersion: 1,
-      observe: async () => snapshot([]),
+      observe: async () => { observes.push(1); return snapshot([]); },
       locate: async () => { locates.push(1); return [{ ref: { id: 'pad', revision: '' }, role: 'img', name: 'Pad', rect: box }]; },
       actions: ['tap'],
       perform: async () => undefined,
@@ -716,6 +1037,11 @@ describe('coordinate input', () => {
       message: 'the "tap" action at a point is not available on this target: its engine declares no pointer actions',
     };
     await expect(fixtures.screen.tapAt({ x: 1, y: 1 })).rejects.toMatchObject(unsupported);
+    await expect(fixtures.screen.tapAt({ x: '50%', y: '50%' })).rejects.toMatchObject(unsupported);
+    expect(observes).toEqual([]);
+    await expect(fixtures.screen.doubleTapAt({ x: 1, y: 1 })).rejects.toMatchObject({
+      code: 'UNSUPPORTED_CAPABILITY', message: expect.stringContaining('the "doubleTap" action at a point'),
+    });
     await expect(fixtures.screen.getByLabel('Pad').tap({ position: { x: 1, y: 1 } })).rejects.toMatchObject(unsupported);
     await expect(fixtures.screen.swipe({ from: { x: 1, y: 1 }, to: { x: 1, y: 9 } })).rejects.toMatchObject({
       code: 'UNSUPPORTED_CAPABILITY', message: expect.stringContaining('the "swipeTo" action at a point'),
@@ -746,10 +1072,11 @@ describe('coordinate input', () => {
   });
 
   it('screen.swipe({ from, to }) dispatches a pointer swipe along the path; a direction still needs the swipe action', async () => {
-    const { engine, performedAt } = pointer();
+    const { engine, performedAt, observes } = pointer();
     const { fixtures, steps } = runtime(engine);
     await fixtures.screen.swipe({ from: { x: 10, y: 20 }, to: { x: 10, y: 300 } });
     expect(performedAt).toEqual(['swipeTo @ 10,20 -> 10,300']);
+    expect(observes).toEqual([]);
     expect(steps.all().at(-1)).toMatchObject({ kind: 'screen', api: 'screen.swipe', label: '(10, 20) → (10, 300)', status: 'passed' });
     await fixtures.screen.swipe({ from: { x: 10, y: 20 }, to: { x: 10, y: 300 }, duration: 400 });
     expect(performedAt.at(-1)).toEqual('swipeTo @ 10,20 -> 10,300 for 400ms');
@@ -775,7 +1102,7 @@ describe('coordinate input', () => {
       code: 'INVALID_ARGUMENT', message: expect.stringContaining('swipe options has no key "duration"'),
     });
     await expect(fixtures.screen.swipe({ from: { x: 1, y: 1 } } as never)).rejects.toMatchObject({
-      code: 'INVALID_ARGUMENT', message: 'swipe to requires a point { x, y } of finite numbers',
+      code: 'INVALID_ARGUMENT', message: 'swipe to requires a point { x, y } of finite numbers or percentages',
     });
     await expect(fixtures.screen.swipe({ direction: 'up' })).rejects.toMatchObject({ code: 'UNSUPPORTED_CAPABILITY' });
     expect(performedAt).toEqual([
@@ -793,7 +1120,7 @@ describe('assert evidence under a custom executor', () => {
     runStep: async () => ({ status: 'passed', summary: 'holds' }),
   };
   const engineWith = (screenshot: () => Promise<string>) =>
-    defineEngine({ name: 'fake', version: '1', spiVersion: 1, observe: async () => snapshot([]), artifacts: { screenshot } });
+    defineEngine({ name: 'fake', version: '1', spiVersion: 1, platform: 'custom', observe: async () => snapshot([]), artifacts: { screenshot } });
 
   it('attaches the screenshot the engine delivers after the verdict', async () => {
     const screenshot = vi.fn(async () => 'screenshots/assert.png');

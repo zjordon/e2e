@@ -1,11 +1,16 @@
 ---
 title: Web
-description: Point the web engine at your app or let the runner start it, and run a suite at several viewport sizes.
-icon: "globe"
+description: "Test a web app in Chromium, Firefox, or WebKit with @e2e-dev/web, pointed at your URL or at a dev server the runner starts, at several viewport sizes."
+"og:image": "https://e2e.com/docs/images/og/web.png?v=e860636537"
+"twitter:image": "https://e2e.com/docs/images/og/web.png?v=e860636537"
+keywords: [browser, Chromium, Firefox, WebKit, Safari]
 ---
 
-`@e2e-dev/web` runs tests in a browser against your app's URL. For routes,
-cookies, dialogs, and downloads, see [Working with the browser](/browser).
+`@e2e-dev/web` runs tests in a browser against your app's URL. For
+[routes](/reference/web#route), [cookies](/reference/web#setcookies),
+[dialogs](/reference/web#ondialog), and
+[downloads](/reference/web#waitfordownload), see the
+[web engine reference](/reference/web).
 
 ## Starting your app
 
@@ -18,13 +23,13 @@ app: { url: process.env.APP_URL ?? 'http://localhost:3000' },
 ```
 
 A URL without a scheme uses HTTPS, or HTTP for a loopback host. Plain HTTP
-works only on a loopback host.
+works only on a loopback host. A `file:` URL opens
+[one file from disk](/reference/config#a-file-as-the-app), with no server.
 
 ### Let the runner start it
 
-Add `app.command` and the runner starts the dev server. It waits until
-`app.url` answers, and stops a server it started when the run ends, fails, or
-is interrupted:
+Add `app.command` and e2e starts your dev server, waits until `app.url`
+responds, and shuts it down when the run ends (even on failures or Ctrl-C):
 
 ```ts title="e2e.config.ts"
 import type { E2EConfig } from 'e2e';
@@ -47,33 +52,30 @@ export default {
 ```
 
 ```text
- ✓ target "web" command ready 1.20s
+ ✓ target "web" command at http://localhost:3000/ ready 1.20s
 ```
-
-The command runs without a shell: `executable` comes from `PATH` and `args`
-pass as written. The child gets only `PATH`, `HOME`, the temp-directory
-variables, and `env`.
 
 | Option | Purpose |
 | --- | --- |
-| `reuseExisting: true` | Use a server that already runs. In CI, e2e ignores it, and a server that already answers is `APP_ALREADY_RUNNING`. |
-| `log` | Save the app's stdout and stderr to a project-relative file. A startup error quotes the last 20 lines any process appended to the file since the command started, with `command.env` values redacted. The file itself is not redacted. |
-| `env` | Environment variables for the app. |
-| `startupTimeout` | How long to wait for the app to answer. Default 60 seconds. |
-| `readyUrl` | Set beside `command`, not in it, to probe a health endpoint instead of `app.url`. |
+| `reuseExisting: true` | Reuse a server on a fixed port, such as one started by an [MCP session](/reference/mcp#running-tests-beside-a-session). In CI, e2e ignores this option and fails if the readiness URL already answers. For multiple checkouts, [let the runner pick the port](#let-the-runner-pick-the-port). |
+| `log` | Save stdout and stderr to a project-relative file. On a startup timeout or unexpected exit, e2e quotes recent output with limited redaction. The saved file is unredacted. |
+| `env` | Pass variables to the app, or return them from a function that reads your [services](/services). |
+| `inheritEnv` | e2e doesn't pass the full host environment. Copy set variables by name or prefix: `['DATABASE_URL', 'STRIPE_*']`. `env` wins. |
+| `startupTimeout` | Increase how long e2e waits for a slow app to respond. |
+| `app.readyUrl` | Set beside `command` to probe a health endpoint instead of `app.url`. |
 
-See the [command reference](/reference/config#command) for all options.
+See the [command reference](/reference/config#command) for execution rules,
+the default environment and timeouts, and what log excerpts include and redact.
 
 <Note>
-The runner starts only `app.command`. Start databases, mocks, and other
-services before the run, or make `app.command` a script that starts them
-and serves the app. A services API returns in a later release.
+To start a database, an API mock, or another dependency before the app, add
+it as a [service](/services).
 </Note>
 
 ### Let the runner pick the port
 
-Use port `0` to run several checkouts without a port conflict. The runner
-picks a free port and replaces `{port}` in the command's `args` and `env`:
+Use port `0` to run multiple checkouts without port conflicts. e2e picks an
+open port and substitutes `{port}` in `args` and `env`:
 
 ```ts title="Target fragment"
 engine: web(),
@@ -88,30 +90,10 @@ app: {
 - Tests read the URL with the real port from `app.baseUrl`.
 - Cache entries stay valid when the port changes.
 - `reuseExisting` doesn't work with port `0`.
+- A Next.js dev server needs an `allowedDevOrigins` entry for the host. See
+  [Next.js](/frameworks/nextjs#fix-next-js-problems).
 
 See [free ports](/reference/config#free-ports).
-
-<Accordion title="Next.js dev server renders but never hydrates">
-Next.js 16 blocks cross-origin requests to its dev resources. When the
-target opens `127.0.0.1` or `[::1]`, `next dev` still identifies as
-`localhost`. The page renders, locators resolve, and clicks land, but no
-React handler runs.
-
-Add the host the target opens to `allowedDevOrigins`. Use `'[::1]'` when
-`app.url` opens `http://[::1]:0`:
-
-```ts title="next.config.ts"
-import type { NextConfig } from 'next';
-
-const nextConfig: NextConfig = {
-  allowedDevOrigins: ['127.0.0.1'],
-};
-
-export default nextConfig;
-```
-
-A `localhost` target and a production `next start` target need no entry.
-</Accordion>
 
 ## Protected previews
 
@@ -130,20 +112,24 @@ app: {
 },
 ```
 
-The browser sends `headers` only to the target's site: its hostname, its
-subdomains, and every host under a shared suffix such as `vercel.app`. Read
-[header scope](/reference/security#site-check) before you use a bypass
-secret. For ngrok, use `'ngrok-skip-browser-warning': '1'`.
-`app.identity` keeps the cache identity stable when the preview URL changes.
+The browser sends `headers` only on requests that start at `app.url`'s
+origin, and keeps them on redirects to any origin. To include another
+origin, like an API host behind the same gate, list it in
+`credentialOrigins` (see
+[request credentials](/reference/security#request-credentials)). For ngrok,
+use `'ngrok-skip-browser-warning': '1'`. Setting `app.identity` keeps replay
+cache keys stable when preview URLs change.
 
 <Note>
-Setting `headers` turns off the browser's HTTP cache and blocks service
+Setting `headers` disables the browser's HTTP cache and blocks service
 workers.
 </Note>
 
-Use `basicAuth` for HTTP basic authentication. The browser sends the
-credentials to any origin that answers with a `401` challenge. Declare the
-password under `secrets` and pass `secrets.get(name)`:
+For HTTP basic auth, use `basicAuth`. It answers a `401` from `app.url` and
+any origin in `credentialOrigins` (on WebKit, from any origin if one of them
+uses a default port or an IPv6 host). Declare the password under `secrets`
+and pass `secrets.get(name)` so e2e keeps it out of reports, logs, and model
+input:
 
 ```ts title="e2e.config.ts"
 import type { E2EConfig } from 'e2e';
@@ -163,15 +149,14 @@ export default {
 } satisfies E2EConfig;
 ```
 
-The engine resolves the secret when each attempt starts, and the runner
-keeps it out of reports, logs, and what the agent reads. An undeclared name
-fails the config load with `INVALID_CONFIG`. A plain string password also
-works, but e2e redacts only a `secrets.get` password.
+Plain string passwords also work, though only `secrets.get()` passwords are
+redacted.
 
 ## Viewports
 
 Set a viewport on the target to run a suite at that size, or call
-`browser.setViewport()` during a test. The agent can't resize.
+`browser.setViewport()` during a test. The agent resizes with its
+[`resize_viewport`](/reference/agent#action-tools) tool.
 
 ### One size per target
 
@@ -193,7 +178,8 @@ export default {
 } satisfies E2EConfig;
 ```
 
-Every test runs on every target, with a separate result per target name.
+Every test runs on every target, with a separate result per target name,
+unless its [`targets`](#scoping-a-test-to-one-size) option names some.
 Every retry starts at the target's size.
 
 - Run one size with `npx e2e run --target phone`. List the test-target
@@ -201,6 +187,19 @@ Every retry starts at the target's size.
 - Targets that declare the same `app.command` share one dev server.
 - A device target can sit in the same list. See the
   [Mobile engine reference](/reference/mobile).
+
+### High-density screens
+
+`deviceScaleFactor` sets how many device pixels draw one CSS pixel. At 2 the
+page renders as on a Retina display, and saved screenshots are twice the
+viewport's size on each side:
+
+```ts title="Target fragment"
+{ name: 'retina', engine: web({ deviceScaleFactor: 2 }), app }
+```
+
+The factor does not change the image the model reads or the one
+`toHaveScreenshot` compares.
 
 ### Fill the window
 
@@ -242,52 +241,75 @@ desktop render first.
 
 ### What the agent sees
 
-The agent gets the current viewport size with each observation, so resize
-before `agent.act`. Screenshots cover the viewport. Off-screen elements can
-still be in the tree, a tap scrolls them into view, and the agent can
-scroll to load lazy content.
+The agent receives the current viewport size with each observation, so
+resize before calling `agent.act`. Screenshots capture the visible viewport,
+while off-screen elements can still appear in the accessibility tree (taps
+automatically scroll them into view, and the agent can scroll to trigger
+lazy loading).
 
-A sentence with a link, emphasis, or code reaches the agent whole, and the
-link is also listed as a control. The agent reads the first 512 characters
-of each block of text. In a longer block, e2e also lists its links and
-emphasized text on their own.
+Styled checkboxes and radios whose native input is visually hidden under a
+label still show up for the agent (and tapping them clicks the label),
+unless that label also wraps a link or another control. For locators, check
+those with `toBeChecked()` instead of `toBeVisible()`.
 
 ### Scoping a test to one size
 
-`platforms` and `requires` can't select a viewport, because every browser
-target has platform `web`. To skip a test at some sizes, read the width in
-the test:
+`platforms` can't select a viewport, because every browser target has
+platform `web`. Name the targets in
+[`targets`](/reference/test#targets) instead, on a test or a `describe`.
+It's available from `e2e` 0.27.0:
 
 ```ts
-test('the sidebar stays open', async ({ app, screen, browser }) => {
+test('the sidebar stays open', { targets: ['desktop'] }, async ({ app, screen }) => {
   await app.open('/');
-  test.skip((await browser.evaluate(() => window.innerWidth)) < 768, 'desktop layout only');
   await expect(screen.getByRole('complementary')).toBeVisible();
 });
 ```
-
-To keep a group of size-specific tests apart, give them their own config
-and run it with `--config`.
 
 ### Limits
 
 A narrow viewport tests responsive layout only. The browser is still a
 desktop browser: scale factor 1, desktop pointer, and its usual user agent.
-It doesn't emulate touch, color scheme, or reduced motion. To test on a
-simulator or emulator, use the [mobile engine](/mobile).
+It doesn't emulate touch. To test on a simulator or emulator, use the
+[mobile engine](/mobile). For dark mode and reduced motion, see
+[media emulation](/reference/web#media-emulation).
 
 A video keeps the size the page had when recording started. Set
 `web({ screencast: { size } })` for one fixed size. A browser provider that
 records, such as [Kernel](/integrations/kernel#recordings), records the
 whole screen instead.
 
+## Granting browser permissions
+
+Headless Chromium refuses a permission the target doesn't grant, so
+`navigator.clipboard.writeText` fails even after a click. To let
+the app use the clipboard, grant it on the target:
+
+```ts
+{
+  engine: web(),
+  app: {
+    url: 'http://localhost:3000',
+    permissions: { 'clipboard-read': 'grant', 'clipboard-write': 'grant' },
+  },
+}
+```
+
+- Permissions apply to every page and origin for that target.
+- Web targets only accept `'grant'` (leave a permission out instead of
+  passing `'deny'` or `'reset'`).
+- Permission names follow Playwright's list and vary by browser. See
+  [`permissions`](/reference/config#permissions).
+- `permissions: 'all'` grants every permission that the target browser
+  supports.
+
 ## Next
 
 <CardGroup cols={2}>
-  <Card title="Working with the browser" icon="globe" href="/browser">
-    Mock routes, set cookies, handle dialogs, and download files.
-  </Card>
   <Card title="Web engine reference" icon="masks-theater" href="/reference/web">
-    Every `web()` option and every `browser` method.
+    Every `web()` option and every `browser` method: routes, cookies, dialogs, and downloads.
+  </Card>
+  <Card title="Hosted browsers" icon="globe" href="/reference/web#hosted-browsers">
+    Lease browsers from a service instead of launching them locally.
   </Card>
 </CardGroup>

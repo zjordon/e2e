@@ -4,7 +4,7 @@
  */
 
 import type { Dialog as PwDialog } from 'playwright-core';
-import { TestError } from 'e2e/engine';
+import { TestError } from '@e2e-dev/core/engine';
 import { describe, expect, it, vi } from 'vitest';
 import { DialogRouter } from '../../src/dialogs.ts';
 import { ErrorLatch } from '../../src/support.ts';
@@ -231,5 +231,19 @@ describe('ErrorLatch', () => {
     await expect(bare.settle({ timeoutMs: 20, signal: new AbortController().signal })).rejects.toThrowError(
       expect.objectContaining({ message: expect.stringContaining('a dialog and route handler was still running') }),
     );
+  });
+});
+
+describe('native dialog kind', () => {
+  it.each(['alert', 'confirm', 'prompt', 'beforeunload'] as const)('exposes %s independently of identical messages', async (kind) => {
+    const router = new DialogRouter();
+    const native = fakeDialog('same message');
+    native.dialog.type = () => kind;
+    const seen: string[] = [];
+    router.add(async dialog => { seen.push(dialog.type); await dialog.dismiss(); });
+    await router.dispatch(native.dialog);
+    expect(seen).toEqual([kind]);
+    expect(native.dismiss).toHaveBeenCalledOnce();
+    expect(() => router.throwPending()).not.toThrow();
   });
 });

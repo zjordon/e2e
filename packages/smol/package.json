@@ -1,6 +1,6 @@
 {
   "name": "@e2e-dev/smol",
-  "version": "0.1.0",
+  "version": "0.1.4",
   "description": "smol machines browsers for e2e: every test attempt branches a warm Chromium microVM",
   "keywords": [
     "e2e",
@@ -15,18 +15,18 @@
   ],
   "license": "Apache-2.0",
   "contributors": [
-    "Oskar Kwaśniewski <oskar@tester.army>",
-    "Szymon Rybczak <szymon@tester.army>"
+    "Oskar Kwaśniewski <oskar@e2e.com>",
+    "Szymon Rybczak <szymon@e2e.com>"
   ],
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/tester-army/e2e.git",
+    "url": "git+https://github.com/e2e-inc/e2e.git",
     "directory": "packages/smol"
   },
   "bugs": {
-    "url": "https://github.com/tester-army/e2e/issues"
+    "url": "https://github.com/e2e-inc/e2e/issues"
   },
-  "homepage": "https://github.com/tester-army/e2e/tree/main/packages/smol#readme",
+  "homepage": "https://github.com/e2e-inc/e2e/tree/main/packages/smol#readme",
   "publishConfig": {
     "registry": "https://registry.npmjs.org/",
     "access": "public",
@@ -58,11 +58,11 @@
   },
   "devDependencies": {
     "@e2e-dev/web": "workspace:*",
-    "@types/node": "26.6.2",
+    "@types/node": "26.6.11",
     "e2e": "workspace:*",
-    "smolmachines": "1.25.1",
+    "smolmachines": "1.38.1",
     "typescript": "7.0.2",
-    "vitest": "5.0.1"
+    "vitest": "5.1.2"
   },
   "engines": {
     "node": "^22.22.3 || >=24.8.0"

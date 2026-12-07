@@ -1,20 +1,23 @@
 /** report-1 document construction. */
 
-import os from 'node:os';
 import path from 'node:path';
-import { ENGINE_SPI_VERSION, type EngineSpiVersion } from '../engine/contract.ts';
-import { BLOCKABLE_CODES } from '../agent/executor.ts';
-import { DEFAULT_LIMITS } from '../config/agent.ts';
-import type { ResolvedConfig, ResolvedLimits, ResolvedTarget } from '../config/resolve.ts';
-import type { AgentErrorCode } from '../types.ts';
-import type { ErrorCategory, ErrorDetails, ErrorPhase, HookScope, SerializedError } from '../internal/errors.ts';
-import { resultId, timestamp } from '../internal/ids.ts';
-import { obj } from '../internal/objects.ts';
-import { packageVersion } from '../internal/package-version.ts';
-import { projectRelativePath } from '../internal/source.ts';
-import type { VcsInfo } from '../internal/vcs.ts';
-import type { SkipInfo } from '../collect/select.ts';
-import { someSkippedAfterFailure } from '../run/records.ts';
+import { isFileApp } from '@e2e-dev/core/lib/config/app';
+import { BLOCKABLE_CODES } from '@e2e-dev/core/lib/agent/executor';
+import { DEFAULT_LIMITS } from '@e2e-dev/core/lib/config/agent';
+import type { ResolvedConfig, ResolvedLimits, ResolvedTarget } from '@e2e-dev/core/lib/config/resolve';
+import type { AgentErrorCode } from '@e2e-dev/core/lib/types';
+import type { ErrorCategory, ErrorDetails, ErrorPhase, HookScope, SerializedError } from '@e2e-dev/core/lib/internal/errors';
+import { resultId, timestamp } from '@e2e-dev/core/lib/internal/ids';
+import { obj } from '@e2e-dev/core/lib/internal/objects';
+import { projectRelativePath } from '@e2e-dev/core/lib/internal/source';
+import type { CiInfo } from '../internal/ci.ts';
+import type { GitInfo } from '../internal/git-info.ts';
+import { machineInfo, runnerInfo, type RunnerInfo } from './run-context.ts';
+import { summarizeResults } from './summary.ts';
+import type { SkipInfo } from '@e2e-dev/core/lib/run/records';
+import { expectedFailureOf, someSkippedAfterFailure } from '@e2e-dev/core/lib/run/records';
+import { describeTarget, type TargetProvenance } from '@e2e-dev/core/lib/run/provision';
+import type { EngineSpiVersion } from '@e2e-dev/core/lib/engine/contract';
 import type {
   ArtifactRecord,
   AttemptRecord,
@@ -24,7 +27,7 @@ import type {
   SerialAttemptRecord,
   SerialGroupRecord,
   SerialMemberRecord,
-} from '../run/records.ts';
+} from '@e2e-dev/core/lib/run/records';
 import type {
   AppLogRecord,
   StepCacheRecord,
@@ -34,7 +37,7 @@ import type {
   StepRecord,
   StepTurn,
   VisionDegradation,
-} from '../run/steps.ts';
+} from '@e2e-dev/core/lib/run/steps';
 
 export interface ReportSource {
   file: string;
@@ -42,42 +45,12 @@ export interface ReportSource {
   column: number;
 }
 
-export interface TargetProvenance {
-  engine: { name: string; version: string; spiVersion: EngineSpiVersion };
-  capabilities: string[];
-  /** What the engine can capture: screenshots (a failure's among them), a video. */
-  artifactCapabilities: ('screenshot' | 'video')[];
-  stateCapability: boolean;
-}
-
-/**
- * What a target's engine declaration says about it: the one description the
- * runner grades against and the report records. A target without an engine is
- * agent-tools-only and honestly reports no capabilities.
- */
-export function describeTarget(target: ResolvedTarget): TargetProvenance {
-  const engine = target.engine;
-  const artifactCapabilities: TargetProvenance['artifactCapabilities'] = [];
-  if (engine?.artifacts !== undefined) {
-    artifactCapabilities.push('screenshot');
-    if (engine.artifacts.startVideo !== undefined) artifactCapabilities.push('video');
-  }
-  return {
-    engine: {
-      name: engine?.name ?? 'none',
-      version: engine?.version ?? 'unversioned',
-      spiVersion: engine?.spiVersion ?? ENGINE_SPI_VERSION,
-    },
-    capabilities: [...(engine?.capabilities ?? [])].toSorted(),
-    artifactCapabilities,
-    stateCapability: engine?.state !== undefined,
-  };
-}
-
 export interface BuildReportOptions {
   runId: string;
   config: ResolvedConfig | undefined;
   startedAt: string;
+  /** Time in completed hold intervals. Overlapping time is counted once. */
+  heldMs?: number;
   status: 'passed' | 'failed' | 'error' | 'interrupted';
   exitCode: 0 | 1 | 2 | 3 | 4 | 130;
   results: readonly ResultRecord[];
@@ -87,7 +60,92 @@ export interface BuildReportOptions {
   /** The exploration record of an `e2e explore` run; absent for a test run. */
   explore?: ReportExplore | undefined;
   /** The commit the code under test came from; absent outside git and CI. */
-  vcs?: VcsInfo | undefined;
+  git?: GitInfo | undefined;
+  /** The CI run the tests ran in; absent outside CI. */
+  ci?: CiInfo | undefined;
+  /** The change the test filters judged, or why none ran; absent when the run has no filters to apply. */
+  changes?: ReportChanges | undefined;
+  /** The test filters the run applied, in order; written only when there is one. */
+  filters?: readonly ReportFilter[] | undefined;
+  /** The one shard of the selection the run ran (`--shard 2/3`); absent when the run was not sharded. */
+  shard?: ReportShard | undefined;
+}
+
+/** One shard of a run split `total` ways, `index` counted from 1. */
+export interface ReportShard {
+  index: number;
+  total: number;
+}
+
+/** One source shard combined into a merged report, in ascending shard index order. */
+export interface ReportMergeShard {
+  /** One-based shard index (`--shard index/total`). */
+  index: number;
+  /** The source shard run's `run.id`. */
+  id: string;
+  /** The source shard run's final status. */
+  status: BuildReportOptions['status'] | 'blocked';
+  /** The source shard run's exit code. */
+  exitCode: BuildReportOptions['exitCode'];
+  /** The source shard's `run.project.configDigest`. */
+  configDigest: string;
+  /** The CI run of the source shard, when it recorded one. */
+  ci?: CiInfo | undefined;
+  /** The source shard's `run.changes`, when present. */
+  changes?: ReportChanges | undefined;
+  /** The source shard's `run.filters`, when present. */
+  filters?: readonly ReportFilter[] | undefined;
+}
+
+/** Source-shard provenance on a report produced by `e2e merge-reports`. */
+export interface ReportMerge {
+  /** Sum of each source shard's elapsed duration in milliseconds. */
+  shardDurationMs: number;
+  /** Source shards in ascending index order. */
+  shards: readonly ReportMergeShard[];
+}
+
+/**
+ * The change a run's test filters judged, by counts only, or why no filter
+ * ran: `base` and `files` once git measured the change, `skipped` alone
+ * when no filter ran before git was asked.
+ */
+export type ReportChanges =
+  | {
+      /** The merge base the change is measured from. */
+      base: string;
+      /** How many files changed since `base`; 0 when there is no change. */
+      files: number;
+      /** Why no filter ran, such as `no files changed since abc1234`; omitted when they ran. */
+      skipped?: string | undefined;
+    }
+  | {
+      /** Why no filter ran before git was asked: `--last-failed` or `no tests to judge`. */
+      skipped: string;
+      base?: undefined;
+      files?: undefined;
+    };
+
+/** Why a filter left nothing out without answering: it threw or answered with something other than `{ exclude, relevance?, note? }`, or ran past 5 minutes. */
+export type FilterOutcome = 'failed' | 'timed-out';
+
+/** One test filter the run applied, in order. */
+export interface ReportFilter {
+  /** The filter's `name`. */
+  name: string;
+  /** How many tests it was given. */
+  candidates: number;
+  /** How many tests the run left out on its word; a test it named still runs with its serial group. */
+  excluded: number;
+  /** The filter's note, redacted and cut to one line of 1024 characters; for a filter that failed or timed out, the warning saying why. */
+  note?: string | undefined;
+  /**
+   * Set when the filter left nothing out because the call did not answer:
+   * `failed` when it threw or answered with something other than
+   * `{ exclude, relevance?, note? }`, `timed-out` when it ran past 5 minutes and the run
+   * stopped waiting. Absent when it answered.
+   */
+  outcome?: FilterOutcome | undefined;
 }
 
 /** One finding `e2e explore` recorded through its `report_finding` tool. */
@@ -130,11 +188,21 @@ export interface ReportExplore {
   goal: string;
   budgets: { maxSteps: number; timeoutMs: number };
   /** Why exploration stopped. */
-  ended: 'finished' | 'step-limit' | 'time' | 'stuck' | 'aborted';
+  ended: 'finished' | 'skipped' | 'step-limit' | 'time' | 'stuck' | 'aborted';
   /** The agent's closing assessment, when it gave one. */
   summary?: string | undefined;
+  /** The code change it planned from, with `--changed-since`. */
+  change?: ReportExploreChange | undefined;
   steps: readonly ReportExploreStep[];
   findings: readonly ReportExploreFinding[];
+}
+
+/** The change since `--changed-since` an exploration planned from, by counts. */
+export interface ReportExploreChange {
+  /** The merge base the change is measured from. */
+  base: string;
+  /** How many files changed since `base`; 0 when nothing did. */
+  files: number;
 }
 
 // --- report-1 wire shapes (schema/report-v1.schema.json) ---
@@ -168,14 +236,20 @@ export interface ReportStep {
   kind: StepRecord['kind'];
   api: string;
   label: string;
+  /** The session the step ran on when it is not the test's own: one the test opened with `launch()`. */
+  actor?: string | undefined;
+  /** The index of the `test.step` the step ran inside; absent for a step outside one. */
+  parent?: number | undefined;
   source: ReportSource;
   status: StepRecord['status'];
   startedAt: string;
   durationMs: number;
   observationRevision?: string | undefined;
+  observationTruncated?: boolean | undefined;
   explanation?: string | undefined;
   visionInput?: boolean | undefined;
-  visionDegraded?: VisionDegradation | undefined;
+  /** `PIXEL_TAINTED` only on a result an earlier version wrote, such as one `--last-failed` carries. */
+  visionDegraded?: VisionDegradation | 'PIXEL_TAINTED' | undefined;
   visionOnly?: boolean | undefined;
   viewport?: { width: number; height: number; scale: number } | undefined;
   metrics?: StepMetrics | undefined;
@@ -195,6 +269,8 @@ export interface ReportStep {
 }
 
 interface ReportAttemptBase {
+  /** The source shard index when this attempt was merged from a shard report. */
+  shard?: number;
   id: string;
   index: number;
   status: AttemptRecord['status'];
@@ -216,6 +292,13 @@ export interface ReportAttempt extends ReportAttemptBase {
   failure?: FailureEvidence | undefined;
   /** Why the body skipped itself; present when `status` is `skipped`, and on an attempt that failed after skipping. */
   skip?: SkipInfo | undefined;
+  /**
+   * Present when the attempt was marked `test.fail`: the reason, and the
+   * failure that made a `passed` attempt pass. A marked attempt that passed
+   * is `failed` with `UNEXPECTED_PASS`; one that failed with an error the
+   * mark does not cover keeps that error and has no `error` here.
+   */
+  expectedFailure?: { reason: string; error?: ReportError } | undefined;
 }
 
 export interface ReportSerialMember {
@@ -236,6 +319,12 @@ export interface ReportSerialMember {
 }
 
 export interface ReportSerialAttempt extends ReportAttemptBase {
+  status: SerialAttemptRecord['status'];
+  /**
+   * The retry was interrupted, or it never reached its members, so this
+   * attempt's member records are not the verdict. Absent in older reports.
+   */
+  cutRetry?: boolean;
   members: readonly ReportSerialMember[];
 }
 
@@ -259,6 +348,8 @@ export interface ReportSerialGroup {
 }
 
 export interface ReportResult {
+  /** The owning shard index when this test was merged from a shard report. */
+  shard?: number;
   id: string;
   testId: string;
   kind: 'test' | 'setup';
@@ -286,12 +377,17 @@ export interface ReportResult {
    * than the positionals named, a tag filter, a platform it does not declare)
    * is still here as `skipped` for the record, but it is report-only: the
    * summary's `selected` does not count it, and the page and JUnit renderers
-   * leave it out, as the terminal does.
+   * leave it out, as the terminal does. A result a test filter left out
+   * (`skip.filter` set) is unselected too, yet JUnit lists it as a skipped
+   * case, the terminal counts it in its `Left out` row, and the page counts
+   * it in its headline and lists it under the filters fold.
    */
   selected: boolean;
   serialGroupId?: string | undefined;
   status: ResultRecord['status'];
   skip?: SkipInfo | undefined;
+  /** Why the test was expected to fail, when its last attempt was marked `test.fail`; the attempt holds the failure. */
+  expectedFailure?: { reason: string } | undefined;
   attempts: readonly ReportAttempt[];
 }
 
@@ -367,14 +463,15 @@ export interface Report1Document {
   run: {
     id: string;
     specVersion: '0.1';
-    runner: { name: 'e2e'; version: string };
+    runner: RunnerInfo;
     status: BuildReportOptions['status'] | 'blocked';
     exitCode: BuildReportOptions['exitCode'];
     startedAt: string;
     finishedAt: string;
+    /** Elapsed run time in milliseconds, excluding intervals when all running workers were held. The field may be absent in older reports. */
+    durationMs?: number;
     project: { id: string; configDigest: string };
     environment: {
-      ci: boolean;
       trustNoticeShown: boolean;
       os: string;
       arch: string;
@@ -384,7 +481,24 @@ export interface Report1Document {
      * The commit, branch, and cleanliness of the checkout the run tested.
      * What joins a verdict to the pull request that produced the code.
      */
-    vcs?: VcsInfo;
+    git?: GitInfo;
+    /**
+     * The CI run the tests ran in: its provider, the run id the jobs of one
+     * pipeline share, and the pull request, as far as the provider says.
+     * Absent outside CI.
+     */
+    ci?: CiInfo;
+    /**
+     * Which shard of the selection this run was (`--shard 2/3`); absent when
+     * it was not sharded. The report marks rows this invocation's cut gave
+     * to another shard with `skip.otherShard`.
+     */
+    shard?: ReportShard;
+    /**
+     * Source-shard provenance on a report produced by `e2e merge-reports`;
+     * absent on an unmerged run.
+     */
+    merge?: ReportMerge | undefined;
     targets: readonly ReportTarget[];
     serialGroups: readonly ReportSerialGroup[];
     results: readonly ReportResult[];
@@ -397,6 +511,10 @@ export interface Report1Document {
      * did not pass. Not part of this run's status, exit code, or summary.
      */
     carried?: ReportCarried | undefined;
+    /** The change the test filters judged, or why none ran; absent when the run has no filters to apply. */
+    changes?: ReportChanges | undefined;
+    /** The test filters the run applied, in order; absent when none ran. */
+    filters?: readonly ReportFilter[] | undefined;
     /** Present on an `e2e explore` run only. */
     explore?: ReportExplore | undefined;
   };
@@ -434,10 +552,24 @@ export function projectSource(
 /** A step that named no line in the project: a fixture's own call, or a step minted outside one. */
 const UNKNOWN_STEP_SOURCE: ReportSource = { file: 'unknown', line: 1, column: 1 };
 
+/** Code points of a step label report-v1 admits (its `maxLength`, which counts code points). */
+const MAX_STEP_LABEL_CODE_POINTS = 8192;
+
+/**
+ * A label cut to what report-v1 admits. It is cut here, at the report, after
+ * the recorder redacted it whole: a guest session's step reaches its owner
+ * uncut, so the owner's ledger can still match a value it alone knows.
+ */
+function reportLabel(label: string): string {
+  const points = [...label];
+  return points.length <= MAX_STEP_LABEL_CODE_POINTS ? label : `${points.slice(0, MAX_STEP_LABEL_CODE_POINTS - 1).join('')}…`;
+}
+
 function serializeStep(step: StepRecord): ReportStep {
   const { error, source, ...rest } = step;
   return {
     ...rest,
+    label: reportLabel(step.label),
     source: source ?? UNKNOWN_STEP_SOURCE,
     error: error === undefined ? undefined : serializeErrorRecord(error),
   };
@@ -470,6 +602,14 @@ function serializeAttempt(attempt: AttemptRecord): ReportAttempt {
     ...serializeAttemptBase(attempt),
     ...(attempt.failure === undefined ? {} : { failure: attempt.failure }),
     ...(attempt.skip === undefined ? {} : { skip: attempt.skip }),
+    ...(attempt.expectedFailure === undefined
+      ? {}
+      : {
+          expectedFailure: {
+            reason: attempt.expectedFailure.reason,
+            ...(attempt.expectedFailure.error === undefined ? {} : { error: serializeErrorRecord(attempt.expectedFailure.error) }),
+          },
+        }),
     steps: attempt.steps.map(serializeStep),
     ...(attempt.appLog === undefined ? {} : { appLog: attempt.appLog }),
   };
@@ -494,7 +634,12 @@ function serializeSerialMember(member: SerialMemberRecord): ReportSerialMember {
 }
 
 function serializeSerialAttempt(attempt: SerialAttemptRecord): ReportSerialAttempt {
-  return { ...serializeAttemptBase(attempt), members: attempt.members.map(serializeSerialMember) };
+  return {
+    ...serializeAttemptBase(attempt),
+    status: attempt.status,
+    cutRetry: attempt.cutRetry,
+    members: attempt.members.map(serializeSerialMember),
+  };
 }
 
 function serializeSerialGroup(group: SerialGroupRecord): ReportSerialGroup {
@@ -534,8 +679,15 @@ function serializeResult(config: ResolvedConfig | undefined, result: ResultRecor
     serialGroupId: result.serialGroupId,
     status: result.status,
     skip: result.status === 'skipped' ? result.skip : undefined,
+    ...expectedFailureField(result),
     attempts: result.serialGroupId !== undefined ? [] : result.attempts.map(serializeAttempt),
   };
+}
+
+/** The result's `expectedFailure` field, from its last attempt's mark. */
+function expectedFailureField(result: ResultRecord): Pick<ReportResult, 'expectedFailure'> {
+  const mark = expectedFailureOf(result);
+  return mark === undefined ? {} : { expectedFailure: { reason: mark.reason } };
 }
 
 function serializeTarget(
@@ -550,48 +702,17 @@ function serializeTarget(
       id: target.name,
       index: target.index,
       platform: target.platform,
-      baseOrigin: target.app.base?.origin,
+      // A file has no origin: the field is left out, as for a target with no URL.
+      baseOrigin: isFileApp(target.app) ? undefined : target.app.base?.origin,
       environment: target.app.environment,
     }),
     ...(provenance ?? describeTarget(target)),
   };
 }
 
-/** Computes report-1 summary counts from results; the status counts are over the selected ones. */
-function computeSummary(results: readonly ResultRecord[]): ReportSummary {
-  let selected = 0;
-  let executed = 0;
-  let passed = 0;
-  let failed = 0;
-  let interrupted = 0;
-  let flaky = 0;
-  let skipped = 0;
-  for (const result of results) {
-    if (result.attempts.length > 0 || (result.serialGroupId !== undefined && result.status !== 'skipped')) {
-      executed += 1;
-    }
-    if (!result.selected) continue;
-    selected += 1;
-    switch (result.status) {
-      case 'passed':
-        passed += 1;
-        break;
-      case 'flaky':
-        flaky += 1;
-        break;
-      case 'failed':
-      case 'timed-out':
-        failed += 1;
-        break;
-      case 'interrupted':
-        interrupted += 1;
-        break;
-      case 'skipped':
-        skipped += 1;
-        break;
-    }
-  }
-  return { discovered: results.length, selected, executed, passed, failed, interrupted, flaky, skipped };
+/** The exit-code status the report builder starts from; `blocked` is derived from the results there. */
+export function statusOf(exitCode: BuildReportOptions['exitCode']): BuildReportOptions['status'] {
+  return exitCode === 0 ? 'passed' : exitCode === 1 ? 'failed' : exitCode === 130 ? 'interrupted' : 'error';
 }
 
 /**
@@ -738,34 +859,33 @@ export function buildReport(options: BuildReportOptions): Report1Document {
     .toSorted((a, b) => compareSerialGroups(a, b, targetIndex))
     .map(serializeSerialGroup);
 
-  const summary = computeSummary(options.results);
+  const summary = summarizeResults(results, serialGroups);
+  const finishedAt = timestamp();
+  const durationMs = Math.max(0, Date.parse(finishedAt) - Date.parse(options.startedAt) - (options.heldMs ?? 0));
 
   return {
     schemaVersion: 'report-1',
     run: {
       id: options.runId,
       specVersion: '0.1',
-      runner: {
-        name: 'e2e',
-        version: packageVersion(import.meta.url, '../../package.json', '0.0.0'),
-      },
+      runner: runnerInfo(),
       status: deriveRunStatus(options.status, options.results, options.serialGroups, options.runErrors, config?.failOnSkippedFailure === true),
       exitCode: options.exitCode,
       startedAt: options.startedAt,
-      finishedAt: timestamp(),
+      finishedAt,
+      durationMs,
       project: {
         id: config?.projectId ?? 'unknown',
         configDigest: config?.configDigest ?? '0'.repeat(64),
       },
       environment: {
-        ci: config?.ci ?? false,
         // The trust model is documented and report-recorded, never printed.
         trustNoticeShown: false,
-        os: `${os.platform()} ${os.release()}`,
-        arch: os.arch(),
-        runtime: `node ${process.version}`,
+        ...machineInfo(),
       },
-      ...(options.vcs === undefined ? {} : { vcs: options.vcs }),
+      ...(options.git === undefined ? {} : { git: options.git }),
+      ...(options.ci === undefined ? {} : { ci: options.ci }),
+      ...(options.shard === undefined ? {} : { shard: { index: options.shard.index, total: options.shard.total } }),
       targets,
       serialGroups,
       results,
@@ -777,17 +897,24 @@ export function buildReport(options: BuildReportOptions): Report1Document {
         serialGroups: options.serialGroups,
         discovered: summary.discovered,
       }),
+      ...(options.changes === undefined ? {} : { changes: options.changes }),
+      ...(options.filters === undefined || options.filters.length === 0 ? {} : { filters: options.filters }),
       ...(options.explore === undefined ? {} : { explore: options.explore }),
     },
   };
 }
 
+/** Report order of two tests: by file, then by declaration within it. */
+export function compareTests(
+  a: { readonly file: string; readonly declarationIndex: number },
+  b: { readonly file: string; readonly declarationIndex: number },
+): number {
+  if (a.file !== b.file) return a.file < b.file ? -1 : 1;
+  return a.declarationIndex - b.declarationIndex;
+}
+
 function compareResults(a: ResultRecord, b: ResultRecord): number {
-  if (a.test.file !== b.test.file) return a.test.file < b.test.file ? -1 : 1;
-  if (a.test.declarationIndex !== b.test.declarationIndex) {
-    return a.test.declarationIndex - b.test.declarationIndex;
-  }
-  return a.target.index - b.target.index;
+  return compareTests(a.test, b.test) || a.target.index - b.target.index;
 }
 
 /** Report order is completion-time independent. */

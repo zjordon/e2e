@@ -8,7 +8,8 @@
 
 import { createHash } from 'node:crypto';
 import type { createAgentDeviceClient } from 'agent-device';
-import { EngineError, obj, type EngineAppInfo, type EngineFinishInfo, type EnginePrepareInfo } from 'e2e/engine';
+import { EngineError, obj, type EngineAppInfo, type EngineFinishInfo, type EnginePrepareInfo } from '@e2e-dev/core/engine';
+import type { MobilePlatform } from './options.ts';
 
 type AgentDeviceClientConfig = NonNullable<Parameters<typeof createAgentDeviceClient>[0]>;
 
@@ -47,18 +48,16 @@ export interface SlotBinding {
   /** App a provider already installed from `appPath`, so the worker installs nothing and opens this. */
   readonly installedApp?: string | undefined;
   /**
-   * The id of the provider lease the slot rides, set only for a provider's
-   * lease: with it the worker hands the lease to the provider's `record`.
+   * The slot's provider lease id. The engine uses it to retain healthy
+   * sessions across worker replacement and to find the lease for `record`.
    */
   readonly leaseId?: string | undefined;
   /**
-   * App the warm-up in `prepare` opened in the slot's session, which the
-   * worker resumes: a permission command there already acts on it. Absent
-   * when nothing was opened, or the open failed. Every worker of the slot
-   * reads it, but only a worker that finds the session still open keeps it:
-   * one retired after a failing test closed it.
+   * The agent-device session the slot warmed under, when it is not the
+   * slot's own name: after `prepare` drops a slot, each later slot keeps the
+   * session it was bound under, so its worker resumes that session.
    */
-  readonly sessionApp?: string | undefined;
+  readonly session?: string | undefined;
 }
 
 /**
@@ -78,6 +77,35 @@ export interface DeviceSource {
 /** What a binding calls its device in progress and error lines: the name, else the id, else nothing. */
 export function deviceLabel(binding: Pick<SlotBinding, 'device' | 'deviceId'> | undefined): string | undefined {
   return binding?.device ?? binding?.deviceId;
+}
+
+/** An Apple simulator UDID. */
+const UDID = /^[0-9A-F]{8}-[0-9A-F]{4}-[0-9A-F]{4}-[0-9A-F]{4}-[0-9A-F]{12}$/i;
+/** An Android emulator's adb serial. */
+const EMULATOR_SERIAL = /^emulator-\d+$/;
+
+/** The fields agent-device commands select a device by: the platform, then one of a name, a simulator UDID, or an Android serial. */
+export interface DeviceSelection {
+  readonly platform: MobilePlatform;
+  readonly device?: string;
+  readonly udid?: string;
+  readonly serial?: string;
+}
+
+/**
+ * The selection agent-device commands take for a binding: an id the pool
+ * discovered goes under the platform's id field (`udid` for a simulator,
+ * `serial` for an Android device), a configured string too when it reads as
+ * a UDID or an emulator serial, and any other string is a device name.
+ */
+export function deviceSelection(
+  platform: MobilePlatform,
+  binding: Pick<SlotBinding, 'device' | 'deviceId'> | undefined,
+): DeviceSelection {
+  const { device, deviceId } = binding ?? {};
+  const id = deviceId ?? (device !== undefined && (UDID.test(device) || EMULATOR_SERIAL.test(device)) ? device : undefined);
+  if (id === undefined) return obj({ platform, device });
+  return platform === 'android' ? { platform, serial: id } : { platform, udid: id };
 }
 
 /**
@@ -100,11 +128,13 @@ const MAX_BINDINGS_ENV_BYTES = 16 * 1024;
 /**
  * The environment variable a target's bindings travel to the workers in: the
  * name made environment-safe for reading, plus a digest of the exact name so
- * `ios-a` and `ios.a` never share a key.
+ * `ios-a` and `ios.a` never share a key. A `launch()` host's `hostId` joins
+ * the digest: a host opened inside a test inherits the run's environment,
+ * where the run's own bindings for a target of the same name already sit.
  */
-export function bindingsVariable(targetName: string): string {
+export function bindingsVariable(targetName: string, hostId?: string): string {
   const readable = targetName.replace(/[^A-Za-z0-9]/g, '_').toUpperCase();
-  const digest = createHash('sha256').update(targetName).digest('hex').slice(0, 8).toUpperCase();
+  const digest = createHash('sha256').update(hostId === undefined ? targetName : `${targetName}\0${hostId}`).digest('hex').slice(0, 8).toUpperCase();
   return `E2E_AGENT_DEVICE_POOL_${readable}_${digest}`;
 }
 
@@ -119,7 +149,7 @@ export function encodeBindings(bindings: readonly SlotBinding[]): string {
         client: binding.client,
         installedApp: binding.installedApp,
         leaseId: binding.leaseId,
-        sessionApp: binding.sessionApp,
+        session: binding.session,
       }),
     ),
   );
@@ -153,13 +183,13 @@ function isOptionalString(value: unknown): value is string | undefined {
 /** A binding as JSON parses it back, or as a provider returned it: nothing the engine did not write is trusted. */
 export function isSlotBinding(value: unknown): value is SlotBinding {
   if (typeof value !== 'object' || value === null) return false;
-  const { device, deviceId, daemon, client, installedApp, leaseId, sessionApp } = value as Record<keyof SlotBinding, unknown>;
+  const { device, deviceId, daemon, client, installedApp, leaseId, session } = value as Record<keyof SlotBinding, unknown>;
   return (
     isOptionalString(device) &&
     isOptionalString(deviceId) &&
     isOptionalString(installedApp) &&
     isOptionalString(leaseId) &&
-    isOptionalString(sessionApp) &&
+    isOptionalString(session) &&
     (daemon === undefined || isDaemon(daemon)) &&
     (client === undefined || isClientConfig(client))
   );

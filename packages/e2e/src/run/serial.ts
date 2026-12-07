@@ -1,26 +1,28 @@
 /** Serial-group execution: one shared session per group attempt. */
 
-import type { TargetSession } from '../engine/surface.ts';
+import type { TargetSession } from '@e2e-dev/core/lib/engine/surface';
 import {
   classifyError,
   ConfigurationError,
   serializeError,
   type SerializedError,
-} from '../internal/errors.ts';
-import { canonicalDigest, timestamp, uuidv7 } from '../internal/ids.ts';
+} from '@e2e-dev/core/lib/internal/errors';
+import { canonicalDigest, timestamp, uuidv7 } from '@e2e-dev/core/lib/internal/ids';
 import type { CollectedTest } from '../collect/collect.ts';
 import { groupTitles, type RegisteredTest } from '../collect/registry.ts';
-import { pairRecordings, type SkipInfo, type TestTargetPair } from '../collect/select.ts';
-import type { ResolvedTarget } from '../config/resolve.ts';
-import type { ArtifactStore } from '../types.ts';
-import { attemptSegments, createAttemptArtifacts, resultSegment } from './artifacts.ts';
-import type { AttemptContext, ClosingRecord, SessionClose, SessionPlan } from './execute.ts';
-import type { ArtifactSink } from './fixtures.ts';
-import type { StepRecord } from './steps.ts';
+import { pairRecordings, type TestTargetPair } from '../collect/select.ts';
+import type { SkipInfo } from '@e2e-dev/core/lib/run/records';
+import type { ResolvedTarget } from '@e2e-dev/core/lib/config/resolve';
+import type { ArtifactStore } from '@e2e-dev/core/lib/types';
+import { attemptSegments, createAttemptArtifacts, resultSegment } from '@e2e-dev/core/lib/run/artifacts';
+import type { AttemptContext } from './execute.ts';
+import type { ClosingRecord, SessionClose, SessionPlan } from '@e2e-dev/core/lib/run/engine-sessions';
+import type { ArtifactSink } from '@e2e-dev/core/lib/run/fixtures';
+import { isOwnStep, type StepRecord } from '@e2e-dev/core/lib/run/steps';
 import { findRegistered, type FileRef, type Realm, RealmManager } from './realm.ts';
-import type { AttemptRecord, ResultRecord, ResultStatus, SerialAttemptRecord, SerialGroupRecord, SerialMemberRecord, FailedStatus } from './records.ts';
-import { isFailedStatus } from './records.ts';
-import { isRetryEligible, retryVerdict, runWithRetries } from './retry.ts';
+import type { AttemptRecord, ResultRecord, ResultStatus, SerialAttemptRecord, SerialGroupRecord, SerialMemberRecord, FailedStatus } from '@e2e-dev/core/lib/run/records';
+import { isFailedStatus } from '@e2e-dev/core/lib/run/records';
+import { isCutSerialRetry, isRetryEligible, retryVerdict, runWithRetries } from './retry.ts';
 import { interruptedSkip, pairResult } from './units.ts';
 
 /**
@@ -57,6 +59,8 @@ export interface SerialHost {
   /** The configured artifact store, so group-owned artifacts (the shared trace) upload like any other. */
   readonly artifactStore: ArtifactStore | undefined;
   readonly interruptSignal: AbortSignal;
+  /** See `EngineSessions.canRetry`. */
+  readonly canRetry: boolean;
   readonly realms: RealmManager;
   launchSession(
     plan: SessionPlan,
@@ -93,21 +97,16 @@ export interface SerialHost {
    */
   serialMemberFinished(groupId: string, attempt: SerialAttemptStart, member: SerialMemberRecord): void;
   /** Streams one finished group attempt, for the same reason. */
-  serialAttemptFinished(groupId: string, run: SerialAttemptRun): void;
+  serialAttemptFinished(groupId: string, attempt: SerialAttemptRecord): void;
 }
 
 /** The identity of a group attempt, known from its start. */
 export type SerialAttemptStart = Pick<SerialAttemptRecord, 'id' | 'index' | 'startedAt'>;
 
-/** One group attempt as it ended, and whether it got as far as its members. */
-export interface SerialAttemptRun {
-  readonly record: SerialAttemptRecord;
-  /**
-   * False when the attempt stopped before any member ran (its file would not
-   * load, its session would not launch). Such a retry keeps the members'
-   * verdicts from the attempt before it.
-   */
-  readonly reachedMembers: boolean;
+/** Record the retry decision on a finished attempt before it is streamed or consumed. */
+function finishedSerialAttempt(record: SerialAttemptRecord, reachedMembers: boolean): SerialAttemptRecord {
+  record.cutRetry = isCutSerialRetry(record.status, record.index, reachedMembers);
+  return record;
 }
 
 /** The report id of one serial group variant: a group runs once per agent and per repeat. */
@@ -124,20 +123,19 @@ export async function runSerialUnit(
   file: FileRef,
 ): Promise<SerialGroupRecord> {
   const group = newSerialGroup(members, host.target);
-  const runs: SerialAttemptRun[] = [];
   const finalStatus = await runWithRetries(
     members[0]!.options.retries + 1,
     host.interruptSignal,
     async (attemptIndex) => {
-      const run = await runSerialAttempt(host, group.id, members, file, attemptIndex);
-      runs.push(run);
-      group.attempts.push(run.record);
-      host.serialAttemptFinished(group.id, run);
+      const attempt = await runSerialAttempt(host, group.id, members, file, attemptIndex);
+      group.attempts.push(attempt);
+      host.serialAttemptFinished(group.id, attempt);
       // A beforeAll failure is not retry-eligible: the
       // attempt stands as recorded and the retry loop stops here.
-      if (run.record.error?.code === 'HOOK_FAILED') return undefined;
-      return run.record;
+      if (attempt.error?.code === 'HOOK_FAILED') return undefined;
+      return attempt;
     },
+    () => host.canRetry,
   );
 
   if (group.attempts.length === 0) {
@@ -148,7 +146,7 @@ export async function runSerialUnit(
   }
 
   host.emitSerialGroup(group);
-  for (const result of memberResults(group, members, runs)) host.emit(result);
+  for (const result of memberResults(group, members)) host.emit(result);
   return group;
 }
 
@@ -181,15 +179,10 @@ function newSerialGroup(members: readonly TestTargetPair[], target: ResolvedTarg
  * counts. A retry the run interrupted, or one that never reached its
  * members, keeps the verdict before it.
  */
-function memberResults(
-  group: SerialGroupRecord,
-  members: readonly TestTargetPair[],
-  runs: readonly SerialAttemptRun[],
-): ResultRecord[] {
+function memberResults(group: SerialGroupRecord, members: readonly TestTargetPair[]): ResultRecord[] {
   const verdicts = new Map<string, SerialMemberRecord>();
-  for (const [attemptIndex, run] of runs.entries()) {
-    const cutRetry = attemptIndex > 0 && (run.record.status === 'interrupted' || !run.reachedMembers);
-    if (!cutRetry) for (const member of run.record.members) verdicts.set(member.testId, member);
+  for (const attempt of group.attempts) {
+    if (!attempt.cutRetry) for (const member of attempt.members) verdicts.set(member.testId, member);
   }
   return members.map((member) => {
     const memberRecord = verdicts.get(member.test.id);
@@ -231,7 +224,7 @@ interface SettledSerialGroup {
  * what the report keeps.
  */
 export class SerialGroupProgress {
-  private readonly finished: SerialAttemptRun[] = [];
+  private readonly finished: SerialAttemptRecord[] = [];
   private current: SerialAttemptStart | undefined;
   private currentMembers: SerialMemberRecord[] = [];
   /** The member whose body is running now, by test id, until its record arrives. */
@@ -250,8 +243,8 @@ export class SerialGroupProgress {
   }
 
   /** A group attempt finished; the next one starts empty. */
-  attemptFinished(run: SerialAttemptRun): void {
-    this.finished.push(run);
+  attemptFinished(attempt: SerialAttemptRecord): void {
+    this.finished.push(attempt);
     this.current = undefined;
     this.currentMembers = [];
     this.running = undefined;
@@ -277,16 +270,13 @@ export class SerialGroupProgress {
     const last = this.finished.at(-1);
     if (!this.inFlight) {
       if (last === undefined) return undefined;
-      if (!retryFollows(last.record, this.finished.length, members)) {
-        const closed: SerialAttemptRun = {
-          ...last,
-          record: { ...last.record, secondaryErrors: [...last.record.secondaryErrors, error], cleanup: 'forced' },
-        };
+      if (!retryFollows(last, this.finished.length, members)) {
+        const closed: SerialAttemptRecord = { ...last, secondaryErrors: [...last.secondaryErrors, error], cleanup: 'forced' };
         return this.settled([...this.finished.slice(0, -1), closed], members, target);
       }
       const record = this.attemptInFlight('failed', error);
       endBeforeMembers(record, members, error, NEVER_INTERRUPTED);
-      return this.settled([...this.finished, { record, reachedMembers: false }], members, target);
+      return this.settled([...this.finished, finishedSerialAttempt(record, false)], members, target);
     }
     const next = this.currentMembers.length;
     const wasRunning = this.running !== undefined && this.running === members[next]?.test.id;
@@ -302,7 +292,7 @@ export class SerialGroupProgress {
           : skippedMember(record.id, memberIndex, member.test.id, skip),
       );
     }
-    return this.settled([...this.finished, { record, reachedMembers: true }], members, target);
+    return this.settled([...this.finished, finishedSerialAttempt(record, true)], members, target);
   }
 
   /**
@@ -318,7 +308,7 @@ export class SerialGroupProgress {
     for (const [memberIndex, member] of members.entries()) {
       if (memberIndex >= this.currentMembers.length) record.members.push(skippedMember(record.id, memberIndex, member.test.id, skip));
     }
-    return this.settled([...this.finished, { record, reachedMembers: true }], members, target);
+    return this.settled([...this.finished, finishedSerialAttempt(record, true)], members, target);
   }
 
   /** Whether a member of the attempt in flight started or finished. */
@@ -330,6 +320,7 @@ export class SerialGroupProgress {
   private attemptInFlight(status: SerialAttemptRecord['status'], error: SerializedError | undefined): SerialAttemptRecord {
     return {
       id: this.current?.id ?? uuidv7(),
+      cutRetry: false,
       index: this.finished.length,
       status,
       startedAt: this.current?.startedAt ?? timestamp(),
@@ -343,20 +334,22 @@ export class SerialGroupProgress {
   }
 
   private settled(
-    runs: readonly SerialAttemptRun[],
+    attempts: readonly SerialAttemptRecord[],
     members: readonly TestTargetPair[],
     target: ResolvedTarget,
   ): SettledSerialGroup {
     const group = newSerialGroup(members, target);
-    group.status = retryVerdict(runs.map((run) => run.record));
-    group.attempts = runs.map((run) => run.record);
-    return { group, results: memberResults(group, members, runs) };
+    group.status = retryVerdict(attempts);
+    group.attempts = [...attempts];
+    return { group, results: memberResults(group, members) };
   }
 }
 
 /**
  * Whether the group retries after `record`, its attempt number `attempts`:
- * the retry policy allows it, and a hook failure never retries.
+ * the retry policy allows it, and a hook failure never retries. It cannot see
+ * the worker's `canRetry`: a crash after an attempt that failed engine init
+ * is rebuilt with one failed attempt that never ran.
  */
 function retryFollows(record: SerialAttemptRecord, attempts: number, members: readonly TestTargetPair[]): boolean {
   return attempts < members[0]!.options.retries + 1 && isRetryEligible(record) && record.error?.code !== 'HOOK_FAILED';
@@ -371,7 +364,7 @@ async function runSerialAttempt(
   members: readonly TestTargetPair[],
   file: FileRef,
   attemptIndex: number,
-): Promise<SerialAttemptRun> {
+): Promise<SerialAttemptRecord> {
   const attemptId = uuidv7();
   const startedAt = timestamp();
   const startedMs = Date.now();
@@ -395,6 +388,7 @@ async function runSerialAttempt(
   });
   const record: SerialAttemptRecord = {
     id: attemptId,
+    cutRetry: false,
     index: attemptIndex,
     status: 'passed',
     startedAt,
@@ -418,7 +412,7 @@ async function runSerialAttempt(
   } catch (cause) {
     endBeforeMembers(record, members, serializeError(classifyError(cause), { phase: 'collection' }), host.interruptSignal);
     record.durationMs = Date.now() - startedMs;
-    return { record, reachedMembers: false };
+    return finishedSerialAttempt(record, false);
   }
 
   let shared: SharedSerialSession;
@@ -435,7 +429,7 @@ async function runSerialAttempt(
     endBeforeMembers(record, members, serializeError(classifyError(cause), { phase: 'launch' }), host.interruptSignal);
     record.durationMs = Date.now() - startedMs;
     await host.realms.leave(realm);
-    return { record, reachedMembers: false };
+    return finishedSerialAttempt(record, false);
   }
 
   let skipRemaining: SkipInfo | undefined;
@@ -471,7 +465,7 @@ async function runSerialAttempt(
     // Suite scopes enter per member, exactly as for ordinary tests: a
     // beforeAll failure skips this member and, since later members build on
     // its screen, every member after it.
-    hookFailure = await host.realms.enterScopes(realm, registered);
+    hookFailure = await host.realms.enterScopes(realm, registered, shared.session);
     if (hookFailure !== undefined) {
       skipRemaining = { cause: 'hook-failed', reason: hookFailure.message };
       finishMember(skippedMember(attemptId, memberIndex, member.test.id, skipRemaining));
@@ -482,7 +476,8 @@ async function runSerialAttempt(
       kind: 'serial',
       shared,
     });
-    shared.priorSteps.push(...memberAttempt.steps);
+    // What a later member's agent reads as the steps before its own is the shared session's alone.
+    shared.priorSteps.push(...memberAttempt.steps.filter(isOwnStep));
     finishMember({
       id: memberId,
       index: memberIndex,
@@ -505,13 +500,14 @@ async function runSerialAttempt(
     // tests. A failed afterAll discards the suite instance, and the group
     // attempt is that instance: remaining members skip, as after a failed
     // beforeAll, and the attempt fails without a retry.
-    const teardownFailure = await host.realms.leaveFinished(realm, members.slice(memberIndex + 1));
+    const teardownFailure = await host.realms.leaveFinished(realm, members.slice(memberIndex + 1), shared.session);
     if (teardownFailure !== undefined && skipRemaining === undefined) {
       hookFailure = teardownFailure;
       skipRemaining = { cause: 'hook-failed', reason: teardownFailure.message };
     }
   }
-  await host.realms.leave(realm);
+  // Suite hooks run on the group's session while it is open: an engine runs one attempt at a time.
+  await host.realms.leave(realm, shared.session);
   // The group's verdict is reached before its session closes: the close reads
   // it to decide what the shared recording is worth.
   const failedMember = memberRecords.find(isFailedMember);
@@ -531,7 +527,7 @@ async function runSerialAttempt(
   await host.closeSession(shared.session, { attemptId, video: recordings.video }, record, artifacts.sink, record.secondaryErrors);
   await artifacts.settle();
   record.durationMs = Date.now() - startedMs;
-  return { record, reachedMembers: true };
+  return finishedSerialAttempt(record, true);
 }
 
 /**

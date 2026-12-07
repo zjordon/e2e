@@ -1,9 +1,11 @@
 /** Shared error translation, filename, and swipe helpers for the Playwright engine. */
 
+import { statSync, type Stats } from 'node:fs';
 import { setTimeout } from 'node:timers/promises';
-import type { ElementHandle, Locator as PwLocator, Mouse, Page } from 'playwright-core';
-import { EngineError, withinCleanupBudget, type EngineCleanupContext, type Momentum, type ScrollDirection, type ViewportPoint, type ViewportSize } from 'e2e/engine';
-import { ConfigurationError, InfrastructureError, TestError } from 'e2e/engine';
+import type { ElementHandle, FrameLocator, Locator as PwLocator, Mouse, Page } from 'playwright-core';
+import { EngineError, withinCleanupBudget, type EngineCleanupContext, type Momentum, type ScrollDirection, type ViewportPoint, type ViewportSize } from '@e2e-dev/core/engine';
+import { ConfigurationError, InfrastructureError, TestError } from '@e2e-dev/core/engine';
+import type { ClockHost } from './clock.ts';
 
 export const DEFAULT_VIEWPORT = { width: 1280, height: 720 } as const;
 
@@ -33,8 +35,9 @@ function withinViewport(point: Point, viewport: { width: number; height: number 
 
 /**
  * A resolved node is addressed either by a deterministic locator expression or
- * by a live element handle captured during one agent observation. Handles are
- * always elements: the in-page observation walk records `Element` nodes only.
+ * by an element handle made from one agent observation's element list.
+ * Handles are always elements: the in-page observation walk records `Element`
+ * nodes only.
  */
 export type ActionTarget =
   | { readonly kind: 'locator'; readonly locator: PwLocator }
@@ -71,7 +74,7 @@ export function asActionable(target: ActionTarget): Actionable {
 }
 
 /** Owning page of one action target. */
-async function targetPage(target: ActionTarget): Promise<Page> {
+export async function targetPage(target: ActionTarget): Promise<Page> {
   if (target.kind === 'locator') return target.locator.page();
   const frame = await target.element.ownerFrame();
   if (frame === null) throw invalidState('element is detached from every frame');
@@ -176,10 +179,27 @@ export async function performPointerDrag(
 // oxlint-disable-next-line no-control-regex -- intentionally matches the ESC control character
 const ANSI_PATTERN = /\u001b\[\d+(?:;\d+)*m/g;
 
+/** A value as an error message shows it: a string quoted, another primitive as written, anything else by its kind, never serialized. */
+export function describe(value: unknown): string {
+  if (typeof value === 'string') return JSON.stringify(value);
+  if (value === null || typeof value === 'number' || typeof value === 'boolean') return String(value);
+  if (Array.isArray(value)) return 'an array';
+  return typeof value === 'object' ? 'an object' : typeof value;
+}
+
 /** A failure's message with terminal control sequences removed. */
 export function message(cause: unknown): string {
   const text = cause instanceof Error ? cause.message : String(cause);
   return text.replace(ANSI_PATTERN, '');
+}
+
+/** Stats a caller-supplied path, or returns Node's error when it is missing or a directory on it may not be searched (`EACCES`). */
+export function statPath(file: string): Stats | Error {
+  try {
+    return statSync(file);
+  } catch (cause) {
+    return cause as Error;
+  }
 }
 
 /** Constrains a caller-supplied artifact label to a safe filename. */
@@ -314,6 +334,7 @@ export function isTestErrorCode(cause: unknown, code: string): cause is Error & 
  * | strict mode violation, log ends before the input dispatch       | NODE_STALE (retryable)    |
  * | strict mode violation, log shows the dispatch started           | ACTION_MAY_HAVE_COMMITTED |
  * | not an input / not editable / not checkable                     | NOT_ACTIONABLE            |
+ * | a selector Playwright cannot parse                             | INVALID_LOCATOR           |
  * | anything else                                                   | ENGINE_FAILURE            |
  *
  * The action split is read from the call log Playwright appends to a timeout
@@ -329,6 +350,16 @@ export function isTestErrorCode(cause: unknown, code: string): cause is Error & 
 export const POST_DISPATCH_PATTERN =
   /^\s*- (performing \w+ action|[\w ]+ action done|waiting for scheduled navigations to finish)\s*$/im;
 
+/**
+ * Whether a failed Playwright action had dispatched its input, read from its
+ * call log: in the message for a timeout, in `log` for an error such as a
+ * page closing under the action.
+ */
+export function dispatchedInput(cause: unknown): boolean {
+  const log = typeof cause === 'object' && cause !== null && 'log' in cause && Array.isArray(cause.log) ? cause.log : [];
+  return POST_DISPATCH_PATTERN.test([message(cause), ...log.filter((line): line is string => typeof line === 'string')].join('\n'));
+}
+
 /** Translates an unexpected Playwright error at the contract boundary. */
 export function translatePwError(cause: unknown, operation: string): Error {
   if (isClassified(cause)) return cause;
@@ -338,10 +369,37 @@ export function translatePwError(cause: unknown, operation: string): Error {
       cause,
     });
   }
+  if (isSelectorParseError(cause)) {
+    return new TestError('INVALID_LOCATOR', `${operation} failed: ${message(cause)}`, { cause });
+  }
   return new EngineError('ENGINE_FAILURE', `${operation} failed: ${message(cause)}`, {
     retryable: false,
     cause,
   });
+}
+
+/**
+ * Whether Playwright refused to parse the selector it was given. A selector
+ * is parsed lazily, inside the call that first uses it, so a typo (`button[`,
+ * `nope=x`, `div >>`) arrives as an ordinary error naming the phrase below
+ * rather than as a validation step of its own. `Malformed selector:` and the
+ * `while parsing selector` phrases are Playwright's own; the unknown-engine
+ * message already contains the latter.
+ */
+const SELECTOR_PARSE_PATTERN = /while parsing (?:css )?selector|Malformed selector:/i;
+
+/**
+ * The browser's XPath parser and JavaScript's regex parser report a bad
+ * `xpath=` or `text=/.../` with a generic message, so the locator call
+ * Playwright prefixes keeps an unrelated `Invalid regular expression` or
+ * XPath failure out of `INVALID_LOCATOR`.
+ */
+const LOCATOR_EXPRESSION_PARSE_PATTERN = /\blocator\.\w+:.*(?:is not a valid XPath expression|Invalid regular expression)/i;
+
+/** Whether a failure is the engine refusing a selector it cannot parse, a test-code mistake rather than an engine fault. */
+export function isSelectorParseError(cause: unknown): boolean {
+  const text = message(cause);
+  return SELECTOR_PARSE_PATTERN.test(text) || LOCATOR_EXPRESSION_PARSE_PATTERN.test(text);
 }
 
 const STALE_PATTERN = /detached|not attached|resolved to hidden|no element|not found/i;
@@ -360,13 +418,49 @@ export function isNavigationRace(cause: unknown): boolean {
 }
 
 /**
+ * The failure of an operation whose in-page code the page's own scripts broke,
+ * as `EVALUATE_FAILED`, or undefined when something else failed. A page that
+ * deletes or replaces a JavaScript built-in (`Map`, `Object`) breaks every
+ * script Playwright runs in its main world, e2e's locate reads included. Told
+ * apart by asking the frame in both worlds: Playwright's utility world still
+ * reads the document before and after a main-world query that runs no e2e
+ * code fails, so the frame lives throughout and e2e's own code is not the
+ * cause.
+ */
+export async function pageScriptFailure(
+  scope: Page | FrameLocator,
+  cause: unknown,
+  operation: string,
+  timeoutMs: number,
+): Promise<TestError | undefined> {
+  if (isClassified(cause) || isPwTimeout(cause) || isNavigationRace(cause)) return undefined;
+  const root = scope.locator(':root');
+  /** Whether Playwright's utility world still reads the frame's document. */
+  const alive = (): Promise<boolean> => root.count().then(() => true, () => false);
+  if (!(await alive())) return undefined;
+  try {
+    await root.evaluate(() => 0, undefined, { timeout: Math.max(timeoutMs, 1) });
+    return undefined;
+  } catch (probe) {
+    if (isPwTimeout(probe) || isNavigationRace(probe)) return undefined;
+  }
+  // A crash or a closed target between the two probes fails this read too.
+  if (!(await alive())) return undefined;
+  return new TestError(
+    'EVALUATE_FAILED',
+    `${operation} failed: the page deleted or replaced a JavaScript built-in that in-page automation code needs: ${message(cause)}`,
+    { cause },
+  );
+}
+
+/**
  * Like translatePwError, but a read that lost its document to a navigation
  * becomes retryable NODE_STALE so the runner re-reads the new document instead
  * of failing the call. Timeouts keep their meaning: an observation that cannot
  * be captured in time is not a race.
  */
 export function navigationStaleOr(cause: unknown, operation: string): Error {
-  if (!isClassified(cause) && isNavigationRace(cause)) {
+  if (!isClassified(cause) && !isPwTimeout(cause) && isNavigationRace(cause)) {
     return new EngineError('NODE_STALE', `${operation}: ${message(cause)}`, {
       retryable: true,
       cause,
@@ -381,7 +475,9 @@ export function navigationStaleOr(cause: unknown, operation: string): Error {
  * waits, so a `TimeoutError` there is a budget that ran out, not a miss.
  */
 export function staleOr(cause: unknown, operation: string): Error {
-  if (isClassified(cause)) return cause;
+  if (isClassified(cause) || isPwTimeout(cause)) return translatePwError(cause, operation);
+  // Before the stale words are read: an unparsable selector is a test-code mistake whatever else its message says.
+  if (isSelectorParseError(cause)) return translatePwError(cause, operation);
   const text = message(cause);
   if (STALE_PATTERN.test(text) || isNavigationRace(cause)) {
     return new EngineError('NODE_STALE', `${operation}: ${text}`, { retryable: true, cause });
@@ -400,7 +496,7 @@ export async function performViewportSwipe(
     momentum,
   );
   const [deltaX, deltaY] = wheelDelta(direction, distance);
-  return page.mouse.wheel(deltaX, deltaY);
+  await wheelRendered(page, deltaX, deltaY);
 }
 
 /**
@@ -453,10 +549,15 @@ export async function performElementSwipe(
   momentum: Momentum,
   timeout: number,
 ): Promise<void> {
-  // Hover first: it auto-waits for visibility on both target kinds, so the
-  // immediate box read below observes a settled element.
-  await asActionable(target).hover({ timeout });
-  const box = await targetBoundingBox(target, timeout);
+  // A node the pointer already hovers takes the wheel where it is; one hit at
+  // its centre takes it there, at the box that hit test read; otherwise hover
+  // waits for it to be actionable, scrolls it into view, and reports whatever
+  // intercepts the pointer.
+  const aimed = await (target.kind === 'locator'
+    ? target.locator.evaluate(wheelAim, undefined, { timeout })
+    : target.element.evaluate(wheelAim));
+  if (aimed.aim === 'blocked') await asActionable(target).hover({ timeout });
+  const box = aimed.aim === 'blocked' ? await targetBoundingBox(target, timeout) : aimed.box;
   if (box === null) {
     throw new EngineError('NOT_ACTIONABLE', 'element has no visible bounding box', {
       retryable: false,
@@ -468,7 +569,52 @@ export async function performElementSwipe(
   );
   const [deltaX, deltaY] = wheelDelta(direction, distance);
   const page = await targetPage(target);
+  if (aimed.aim === 'centre') await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+  await wheelRendered(page, deltaX, deltaY);
+}
+
+/**
+ * Wheels the page and resolves once a frame rendered the scroll it caused.
+ * The scroll lands on the compositor and reaches script on the next frame, so
+ * a read right after a bare `mouse.wheel` can see the document it left. A
+ * hidden document renders no frames, so it resolves at once.
+ */
+async function wheelRendered(page: Page, deltaX: number, deltaY: number): Promise<void> {
   await page.mouse.wheel(deltaX, deltaY);
+  await page.evaluate(nextRenderedFrame);
+}
+
+/**
+ * Page-side: resolves after the next rendered frame, or at once in a hidden
+ * document. It runs in the page's main world, where Playwright's clock
+ * replaces the timers, so it takes the native ones the clock keeps: a paused
+ * clock would otherwise hold every scroll until its timeout.
+ */
+function nextRenderedFrame(): Promise<void> {
+  if (document.visibilityState === 'hidden') return Promise.resolve();
+  // oxlint-disable-next-line no-underscore-dangle -- Playwright's name for its page clock, which keeps the native timers
+  const native = (window as ClockHost).__pwClock?.builtins ?? window;
+  return new Promise((resolve) => native.requestAnimationFrame(() => native.setTimeout(resolve, 0)));
+}
+
+/** Where a wheel reaches a node, and the box it read when it was not blocked. */
+type WheelAim =
+  | { readonly aim: 'pointer' | 'centre'; readonly box: { x: number; y: number; width: number; height: number } }
+  | { readonly aim: 'blocked' };
+
+/**
+ * Page-side: where a wheel reaches `element` in a top-level document, whose
+ * box is the page's: at the pointer when it already hovers the element, at
+ * its centre when the hit target there is the element or inside it, or
+ * `blocked` when neither holds.
+ */
+function wheelAim(element: Element): WheelAim {
+  if (window !== window.top || element.getClientRects().length === 0) return { aim: 'blocked' };
+  const rect = element.getBoundingClientRect();
+  const box = { x: rect.x, y: rect.y, width: rect.width, height: rect.height };
+  if (element.matches(':hover')) return { aim: 'pointer', box };
+  const hit = document.elementFromPoint(rect.x + rect.width / 2, rect.y + rect.height / 2);
+  return hit !== null && element.contains(hit) ? { aim: 'centre', box } : { aim: 'blocked' };
 }
 
 function swipeDistance(extent: number, momentum: Momentum): number {

@@ -17,7 +17,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { web } from '@e2e-dev/web';
 import type { E2EConfig } from '../../src/index.ts';
 import type { RunOutcome } from '../../src/run/runner.ts';
-import { secrets } from '../../src/secrets.ts';
+import { secrets } from '@e2e-dev/core/lib/secrets';
 import { createFakeEngine, FAKE_APP, FAKE_APP_URL } from '../helpers/fake-engine.ts';
 import { fakeCalls, installFakeModel, judgment } from '../helpers/fake-model.ts';
 import { startFixtureApp, type FixtureApp } from '../helpers/fixture-app.ts';
@@ -67,7 +67,7 @@ test('downloads the echoed headers', async ({ app, browser }) => {
   await browser.waitForDownload(() => browser.locator('a[download]').tap());
 });
 
-test('takes a screenshot of the page, an engine-held secret tainting no pixels', async ({ app }) => {
+test('takes a screenshot of the page with an engine-held secret', async ({ app }) => {
   await app.open('/basic-auth');
   await app.screenshot('echo');
 });
@@ -115,7 +115,7 @@ describe('a secret in an engine option', () => {
   });
 
   it('protects the secret as text only: screenshots are kept, the text download rewritten', () => {
-    const shot = resultByTitle(outcome, 'takes a screenshot of the page, an engine-held secret tainting no pixels');
+    const shot = resultByTitle(outcome, 'takes a screenshot of the page with an engine-held secret');
     expect(shot.status, JSON.stringify(shot.attempts[0]?.error)).toBe('passed');
     const failure = resultByTitle(outcome, 'fails on the echoed Authorization header').attempts[0]!;
     expect(failure.artifacts.filter((artifact) => artifact.kind === 'screenshot')).toHaveLength(1);
@@ -175,6 +175,7 @@ describe('resolving an engine secret', () => {
   it('hands the engine a declared value and refuses one it did not declare', async () => {
     const resolved: string[] = [];
     const fake = createFakeEngine({
+      platform: 'web',
       secrets: [secrets.get('declared')],
       async onStartAttempt(context, attemptIndex) {
         resolved.push(await context.resolveSecret(secrets.get(attemptIndex === 0 ? 'declared' : 'undeclared')));
@@ -188,7 +189,7 @@ describe('resolving an engine secret', () => {
       {
         appUrl: FAKE_APP_URL,
         config: {
-          targets: [{ name: 'fake', platform: 'web', engine: fake.engine, app: FAKE_APP }],
+          targets: [{ name: 'fake', engine: fake.engine, app: FAKE_APP }],
           workers: 1,
           secrets: { declared: () => 'declared-value', undeclared: 'undeclared-value' },
         } as Partial<E2EConfig>,

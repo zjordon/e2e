@@ -4,14 +4,15 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import type { Browser, Dialog, Route } from 'playwright-core';
 import { secrets } from 'e2e';
-import type { EngineFixtureContext, OperationContext } from 'e2e/engine';
+import type { EngineFixtureContext, OperationContext } from '@e2e-dev/core/engine';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { PlaywrightSurface } from '../../src/surface.ts';
 import { createBrowserFixture } from '../../src/browser.ts';
 import { ignoreTrace, noSecrets } from '../helpers/secrets.ts';
 
 const acquire = vi.hoisted(() => vi.fn());
-vi.mock('../../src/browser-connection.ts', () => ({
+vi.mock('../../src/browser-connection.ts', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../../src/browser-connection.ts')>()),
   BrowserConnection: class { acquire = acquire; dispose = async () => undefined; },
   connectCdp: vi.fn(),
 }));
@@ -25,6 +26,8 @@ let browser: Browser;
 let focus: ReturnType<typeof vi.fn<() => Promise<boolean>>>;
 let press: ReturnType<typeof vi.fn<(key: string) => Promise<void>>>;
 let type: ReturnType<typeof vi.fn<(text: string) => Promise<void>>>;
+let attach: ReturnType<typeof vi.fn<() => Promise<unknown>>>;
+let send: ReturnType<typeof vi.fn<(method: string, params: { type: string; key: string }) => Promise<void>>>;
 
 beforeEach(async () => {
   artifactsDir = mkdtempSync(path.join(tmpdir(), 'e2e-surface-lifecycle-'));
@@ -32,13 +35,19 @@ beforeEach(async () => {
   focus = vi.fn(async () => true);
   press = vi.fn(async (_key: string) => undefined);
   type = vi.fn(async (_text: string) => undefined);
+  send = vi.fn(async (_method: string, _params: { type: string; key: string }) => undefined);
+  attach = vi.fn(async () => ({ send, detach: async () => undefined }));
   const page = {
+    // The tab listeners the session installs on every page it shows.
+    on: () => undefined,
+    once: () => undefined,
     isClosed: () => false,
     close: async () => undefined,
     goto: async () => undefined,
     viewportSize: () => ({ width: 1280, height: 720 }),
     frames: () => [{ evaluate: focus }],
     keyboard: { press, type },
+    context: () => ({ newCDPSession: attach }),
     screencast: {
       start: async ({ path: file, onFrame }: { path: string; onFrame?: () => void }) => { writeFileSync(file, 'recording'); onFrame?.(); },
       stop: async () => undefined,
@@ -65,6 +74,11 @@ beforeEach(async () => {
 afterEach(async () => {
   await surface.dispose(cleanup());
   rmSync(artifactsDir, { recursive: true, force: true });
+});
+
+it('names no handle mix-up when a started surface is read between attempts', async () => {
+  await surface.endAttempt(cleanup());
+  expect(() => surface.requireContext()).toThrow(/^no attempt is running$/);
 });
 
 it.each(['dialog', 'route'] as const)('keeps a late %s failure on the attempt that registered it', async (kind) => {
@@ -156,9 +170,52 @@ it('rejects a focus read from a context replaced before typing dispatches', asyn
   expect(type).not.toHaveBeenCalled();
 });
 
+it.each([
+  ['cancelled', 'CANCELLED'],
+  ['past its deadline', 'ACTION_MAY_HAVE_COMMITTED'],
+  ['on a replaced context', 'NODE_STALE'],
+] as const)('sends no key of a character press when its CDP session opens %s', async (ending, code) => {
+  await surface.open('https://example.test/', operation());
+  let release!: () => void;
+  let entered!: () => void;
+  const paused = new Promise<void>((resolve) => { release = resolve; });
+  const reached = new Promise<void>((resolve) => { entered = resolve; });
+  attach.mockImplementationOnce(async () => { entered(); await paused; return { send, detach: async () => undefined }; });
+  const controller = new AbortController();
+  const pending = surface.pressKey('é', { ...operation(), signal: controller.signal, ...(ending === 'past its deadline' ? { timeoutMs: 50 } : {}) });
+  const rejected = expect(pending).rejects.toMatchObject({ code });
+  try {
+    if (ending !== 'past its deadline') await reached;
+    if (ending === 'cancelled') controller.abort();
+    if (ending === 'on a replaced context') await surface.reset(operation());
+    else await rejected;
+  } finally {
+    release();
+  }
+  await rejected;
+  await new Promise<void>((resolve) => setImmediate(resolve));
+  expect(send).not.toHaveBeenCalled();
+});
+
+it('sends a character press as CDP key events once its session opens on the live context', async () => {
+  await surface.open('https://example.test/', operation());
+  await surface.pressKey('é', operation());
+  expect(send.mock.calls.map(([method, params]) => `${method} ${params.type} ${params.key}`)).toEqual(['Input.dispatchKeyEvent keyDown é', 'Input.dispatchKeyEvent keyUp é']);
+  expect(press).not.toHaveBeenCalled();
+});
+
+it('refuses headers or basicAuth from a runner that passes no app origin', async () => {
+  for (const options of [{ headers: { 'x-gate': 'on' } }, { basicAuth: { username: 'ada', password: 'pw' } }]) {
+    const unscoped = new PlaywrightSurface(options);
+    await expect(
+      unscoped.init({ runId: 'run', targetName: 'web', projectRoot: process.cwd(), app: {}, env: {}, headed: false, workerSlot: 0, signal: new AbortController().signal, log: () => undefined }),
+    ).rejects.toMatchObject({ code: 'INVALID_CONFIG' });
+  }
+});
+
 it('opens no session for an attempt the runner gave up on while its basic-auth password resolved', async () => {
   const protectedSurface = new PlaywrightSurface({ basicAuth: { username: 'ada', password: secrets.get('stagingPassword') } });
-  await protectedSurface.init({ runId: 'run', targetName: 'web', projectRoot: process.cwd(), app: {}, env: {}, headed: false, workerSlot: 0, signal: new AbortController().signal, log: () => undefined });
+  await protectedSurface.init({ runId: 'run', targetName: 'web', projectRoot: process.cwd(), app: { origin: 'http://127.0.0.1:3000' }, env: {}, headed: false, workerSlot: 0, signal: new AbortController().signal, log: () => undefined });
   try {
     let resolvePassword!: (value: string) => void;
     const slow = new Promise<string>((resolve) => { resolvePassword = resolve; });
@@ -170,7 +227,7 @@ it('opens no session for an attempt the runner gave up on while its basic-auth p
     resolvePassword('late-password');
     await new Promise<void>((resolve) => setImmediate(resolve));
     await protectedSurface.startAttempt({ attemptId: 'next', artifactsDir, signal: new AbortController().signal, resolveSecret: async () => 'next-password', ...ignoreTrace });
-    expect(vi.mocked(browser.newContext).mock.lastCall?.[0]).toMatchObject({ httpCredentials: { username: 'ada', password: 'next-password' } });
+    expect(vi.mocked(browser.newContext).mock.lastCall?.[0]).toMatchObject({ httpCredentials: [{ username: 'ada', password: 'next-password', origin: 'http://127.0.0.1:3000' }] });
   } finally {
     await protectedSurface.dispose(cleanup());
   }

@@ -5,11 +5,20 @@
  * support.ts).
  */
 
-import type { Locator as PwLocator, Page } from 'playwright-core';
-import { describe, expect, it, vi } from 'vitest';
-import { EngineError, TestError, type LocatorAction } from 'e2e/engine';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+import type { ElementHandle, Locator as PwLocator, Page } from 'playwright-core';
+import { afterAll, describe, expect, it, vi } from 'vitest';
+import { EngineError, TestError, type LocatorAction } from '@e2e-dev/core/engine';
 import { classifyActionError, dispatchLocatorAction, dispatchPointerAction } from '../../src/actions.ts';
-import type { ActionTarget } from '../../src/support.ts';
+import { dispatchedInput, type ActionTarget } from '../../src/support.ts';
+
+/** A real file: setInputFiles stats every path before it touches the element. */
+const UPLOAD_DIR = mkdtempSync(path.join(tmpdir(), 'e2e-actions-'));
+const UPLOAD = path.join(UPLOAD_DIR, 'a.txt');
+writeFileSync(UPLOAD, 'a');
+afterAll(() => rmSync(UPLOAD_DIR, { recursive: true, force: true }));
 
 vi.mock('node:timers/promises', () => ({
   setTimeout: (ms: number, value?: unknown, options?: { signal?: AbortSignal }) =>
@@ -82,6 +91,18 @@ describe('classifyActionError', () => {
     expect(error.message).toContain('tap did not become actionable');
   });
 
+  it('maps a selector Playwright cannot parse to INVALID_LOCATOR, not an engine fault', () => {
+    const raw = new Error('locator.click: Unknown engine "nope" while parsing selector "nope=button"');
+    const error = classifyActionError(raw, TAP);
+    expect(error).toMatchObject({ code: 'INVALID_LOCATOR', category: 'test', cause: raw });
+    expect(error.message).toBe('tap failed: locator.click: Unknown engine "nope" while parsing selector "nope=button"');
+  });
+
+  it('decides an unparsable selector before the message-shaped branches that would call it stale', () => {
+    const error = classifyActionError(new Error('locator.click: Unknown engine "nope" while parsing selector "nope=not found"'), TAP);
+    expect(error).toMatchObject({ code: 'INVALID_LOCATOR', category: 'test' });
+  });
+
   it('cuts a not-actionable timeout to its headline and the last blocker the log names', () => {
     const covered = [
       ...PRE_DISPATCH_LOG.slice(0, 4),
@@ -152,9 +173,11 @@ describe('classifyActionError', () => {
   });
 });
 
-/** A locator stub recording every action call; the swipe path also needs a box and a page. */
-function stubLocator(box = { x: 10, y: 20, width: 200, height: 100 }) {
+/** A locator stub recording every action call; the swipe path also needs a box, a page, and whether the node is under the pointer's aim. */
+function stubLocator(box = { x: 10, y: 20, width: 200, height: 100 }, aim: 'pointer' | 'centre' | 'blocked' = 'blocked') {
   const wheel = vi.fn(async (_x: number, _y: number) => undefined);
+  const frame = vi.fn(async () => undefined);
+  const move = vi.fn(async (_x: number, _y: number) => undefined);
   const locator = {
     click: vi.fn(async () => undefined),
     dblclick: vi.fn(async () => undefined),
@@ -167,11 +190,47 @@ function stubLocator(box = { x: 10, y: 20, width: 200, height: 100 }) {
     setInputFiles: vi.fn(async () => undefined),
     dragTo: vi.fn(async () => undefined),
     boundingBox: vi.fn(async () => box),
-    page: () => ({ viewportSize: () => ({ width: 1280, height: 720 }), mouse: { wheel } }),
+    evaluate: vi.fn(async () => (aim === 'blocked' ? { aim } : { aim, box })),
+    page: () => ({ viewportSize: () => ({ width: 1280, height: 720 }), mouse: { wheel, move }, evaluate: frame }),
   };
   const target: ActionTarget = { kind: 'locator', locator: locator as unknown as PwLocator };
-  return { locator, target, wheel };
+  return { locator, target, wheel, move, frame };
 }
+
+/** An upload target resolving to one element handle, recording the order of the chooser wait, the click, and the file set. */
+function stubUpload(fileInput: boolean) {
+  const calls: string[] = [];
+  const chooser = { setFiles: vi.fn(async (_paths: Parameters<ElementHandle['setInputFiles']>[0], _options: unknown) => void calls.push('setFiles')) };
+  const page = {
+    waitForEvent: vi.fn((_event: string, _options: unknown): Promise<unknown> => {
+      calls.push('waitForEvent');
+      return Promise.resolve(chooser);
+    }),
+  };
+  const element = {
+    evaluate: vi.fn(async () => fileInput),
+    setInputFiles: vi.fn(async (_paths: Parameters<ElementHandle['setInputFiles']>[0], _options: unknown) => undefined),
+    click: vi.fn(async (_options: unknown) => void calls.push('click')),
+    dispose: vi.fn(async () => undefined),
+  };
+  const locator = { elementHandle: vi.fn(async () => element), page: () => page };
+  const target: ActionTarget = { kind: 'locator', locator: locator as unknown as PwLocator };
+  return { element, target, page, chooser, calls };
+}
+
+describe('dispatchedInput', () => {
+  /** A page closing under a click: Playwright puts the call log in `log`, not the message. */
+  const closed = (log: string[]): Error => Object.assign(new Error('elementHandle.click: Target page, context or browser has been closed'), { log });
+
+  it('reads the dispatch from the log of an error whose page closed under the action', () => {
+    expect(dispatchedInput(closed(['  - attempting click action', '    - element is visible, enabled and stable', '    - performing click action']))).toBe(true);
+  });
+
+  it('is false while the log ends before the input went out', () => {
+    expect(dispatchedInput(closed(['  - attempting click action', '    - waiting for element to be visible, enabled and stable']))).toBe(false);
+    expect(dispatchedInput(new Error('elementHandle.click: Target page, context or browser has been closed'))).toBe(false);
+  });
+});
 
 describe('dispatchLocatorAction', () => {
   const lookup = () => {
@@ -195,14 +254,108 @@ describe('dispatchLocatorAction', () => {
     },
   );
 
+  it('uploads through a file chooser it awaits before clicking a button', async () => {
+    const { element, target, page, chooser, calls } = stubUpload(false);
+    await dispatchLocatorAction(target, { kind: 'setInputFiles', paths: [UPLOAD] }, OPERATION, lookup);
+    expect(calls).toEqual(['waitForEvent', 'click', 'setFiles']);
+    expect(page.waitForEvent).toHaveBeenCalledWith('filechooser', { timeout: expect.any(Number) });
+    expect(chooser.setFiles).toHaveBeenCalledWith([UPLOAD], { timeout: expect.any(Number) });
+    expect(element.setInputFiles).not.toHaveBeenCalled();
+    expect(element.dispose).toHaveBeenCalled();
+  });
+
+  it('sets a file input directly', async () => {
+    const { element, target, page } = stubUpload(true);
+    await dispatchLocatorAction(target, { kind: 'setInputFiles', paths: [UPLOAD] }, OPERATION, lookup);
+    expect(element.setInputFiles).toHaveBeenCalledWith([UPLOAD], { timeout: expect.any(Number) });
+    expect(element.click).not.toHaveBeenCalled();
+    expect(page.waitForEvent).not.toHaveBeenCalled();
+  });
+
+  it('shares the payload byte view with Playwright without copying or widening it', async () => {
+    const { element, target } = stubUpload(true);
+    const bytes = new Uint8Array([17, 0, 128, 255, 18]).subarray(1, 4);
+    await dispatchLocatorAction(target, { kind: 'setInputFilePayloads', files: [
+      { name: 'a.bin', mimeType: 'application/octet-stream', buffer: bytes },
+    ] }, OPERATION, lookup);
+    const files = element.setInputFiles.mock.calls[0]?.[0];
+    expect(Array.isArray(files)).toBe(true);
+    if (!Array.isArray(files)) throw new Error('expected file payload array');
+    const file = files[0];
+    if (file === undefined || typeof file === 'string') throw new Error('expected a file payload');
+    expect(file.buffer.buffer).toBe(bytes.buffer);
+    expect(file.buffer.byteOffset).toBe(bytes.byteOffset);
+    expect(file.buffer.byteLength).toBe(bytes.byteLength);
+    expect([...file.buffer]).toEqual([0, 128, 255]);
+  });
+
+  it('fails as NOT_ACTIONABLE when the click opens no file chooser', async () => {
+    const { target, page } = stubUpload(false);
+    page.waitForEvent.mockRejectedValue(Object.assign(new Error('Timeout 7ms exceeded'), { name: 'TimeoutError' }));
+    await expect(
+      dispatchLocatorAction(target, { kind: 'setInputFiles', paths: [UPLOAD] }, OPERATION, lookup),
+    ).rejects.toMatchObject({ code: 'NOT_ACTIONABLE', message: expect.stringContaining('opened no file chooser') });
+  });
+
+  it('sets no files when the operation is cancelled while the chooser is pending', async () => {
+    const { target, page, chooser } = stubUpload(false);
+    const cancel = new AbortController();
+    let openChooser: (value: unknown) => void = () => undefined;
+    page.waitForEvent.mockReturnValue(new Promise((resolve) => (openChooser = resolve)));
+    const upload = dispatchLocatorAction(
+      target,
+      { kind: 'setInputFiles', paths: [UPLOAD] },
+      { timeoutMs: 1000, signal: cancel.signal },
+      lookup,
+    );
+    await vi.waitFor(() => expect(page.waitForEvent).toHaveBeenCalled());
+    cancel.abort(new Error('step cancelled'));
+    openChooser(chooser);
+    await expect(upload).rejects.toThrow('step cancelled');
+    expect(chooser.setFiles).not.toHaveBeenCalled();
+  });
+
+  it('reports a failed click without leaving the chooser wait unhandled', async () => {
+    const { element, target, page } = stubUpload(false);
+    let rejectChooser: (cause: Error) => void = () => undefined;
+    const pending = new Promise((_, reject) => (rejectChooser = reject));
+    // A plain function: a vi.fn handles the promises it returns, which would hide an unhandled rejection.
+    Object.assign(page, { waitForEvent: () => pending });
+    element.click.mockRejectedValue(new Error('element is not enabled'));
+    await expect(
+      dispatchLocatorAction(target, { kind: 'setInputFiles', paths: [UPLOAD] }, OPERATION, lookup),
+    ).rejects.toThrow('element is not enabled');
+    rejectChooser(Object.assign(new Error('Timeout 7ms exceeded'), { name: 'TimeoutError' }));
+    await new Promise((resolve) => setTimeout(resolve, 0));
+  });
+
   it('scrolls a node with a wheel gesture sized by its own box: the agent node scroll', async () => {
-    const { locator, target, wheel } = stubLocator({ x: 0, y: 0, width: 400, height: 300 });
+    const { locator, target, wheel, frame } = stubLocator({ x: 0, y: 0, width: 400, height: 300 });
     await dispatchLocatorAction(target, { kind: 'swipe', direction: 'down' }, OPERATION, lookup);
     expect(locator.hover).toHaveBeenCalledWith({ timeout: 7 });
     expect(wheel).toHaveBeenCalledWith(0, 150);
+    expect(frame.mock.invocationCallOrder[0]).toBeGreaterThan(wheel.mock.invocationCallOrder[0]!);
 
     await dispatchLocatorAction(target, { kind: 'swipe', direction: 'left', momentum: 'fast' }, OPERATION, lookup);
     expect(wheel).toHaveBeenLastCalledWith(-600, 0);
+  });
+
+  it('wheels a node hit at its centre there, at the box the hit test read, without hovering it first', async () => {
+    const { locator, target, wheel, move } = stubLocator({ x: 0, y: 0, width: 400, height: 300 }, 'centre');
+    await dispatchLocatorAction(target, { kind: 'swipe', direction: 'down' }, OPERATION, lookup);
+    expect(locator.hover).not.toHaveBeenCalled();
+    expect(locator.boundingBox).not.toHaveBeenCalled();
+    expect(move).toHaveBeenCalledWith(200, 150);
+    expect(move.mock.invocationCallOrder[0]).toBeLessThan(wheel.mock.invocationCallOrder[0]!);
+    expect(wheel).toHaveBeenCalledWith(0, 150);
+  });
+
+  it('wheels a node the pointer already hovers without moving the pointer', async () => {
+    const { locator, target, wheel, move } = stubLocator({ x: 0, y: 0, width: 400, height: 300 }, 'pointer');
+    await dispatchLocatorAction(target, { kind: 'swipe', direction: 'down' }, OPERATION, lookup);
+    expect(locator.hover).not.toHaveBeenCalled();
+    expect(move).not.toHaveBeenCalled();
+    expect(wheel).toHaveBeenCalledWith(0, 150);
   });
 
   it('reports a node without a box as NOT_ACTIONABLE on swipe', async () => {
@@ -220,9 +373,27 @@ describe('dispatchLocatorAction', () => {
       source.target,
       { kind: 'dragTo', target: { id: 'n2', revision: 'r' } },
       OPERATION,
-      () => destination.target,
+      () => Promise.resolve(destination.target),
     );
     expect(source.locator.dragTo).toHaveBeenCalledWith(destination.target.locator, { timeout: 7 });
+  });
+
+  it('starts no drag when the second side resolves after the operation ended', async () => {
+    const source = stubLocator();
+    const destination = stubLocator();
+    const controller = new AbortController();
+    await expect(
+      dispatchLocatorAction(
+        source.target,
+        { kind: 'dragTo', target: { id: 'n2', revision: 'r' } },
+        { timeoutMs: 7, signal: controller.signal },
+        async () => {
+          controller.abort(new EngineError('OPERATION_TIMEOUT', 'drag timed out', { retryable: false }));
+          return destination.target;
+        },
+      ),
+    ).rejects.toMatchObject({ code: 'OPERATION_TIMEOUT' });
+    expect(source.locator.dragTo).not.toHaveBeenCalled();
   });
 });
 
@@ -242,7 +413,7 @@ describe('dispatchPointerAction', () => {
       dblclick: async (x: number, y: number) => { calls.push(`dblclick ${x},${y}`); },
       wheel: async (dx: number, dy: number) => { calls.push(`wheel ${dx},${dy}`); },
     };
-    const page = { mouse, viewportSize: () => ({ width: 800, height: 600 }) } as unknown as Page;
+    const page = { mouse, evaluate: async () => { calls.push('frame'); }, viewportSize: () => ({ width: 800, height: 600 }) } as unknown as Page;
     return { page, calls };
   }
 
@@ -311,6 +482,19 @@ describe('dispatchPointerAction', () => {
   it('swipes in a direction as a wheel gesture over the point, sized by the viewport', async () => {
     const { page, calls } = stubPage();
     await dispatchPointerAction(page, { x: 10, y: 20 }, { kind: 'swipe', direction: 'down' });
-    expect(calls).toEqual(['move 10,20', 'wheel 0,300']);
+    expect(calls).toEqual(['move 10,20', 'wheel 0,300', 'frame']);
+  });
+
+  it('resolves a swipe only once the frame after the wheel rendered', async () => {
+    const { page } = stubPage();
+    let render!: () => void;
+    (page as unknown as { evaluate: () => Promise<void> }).evaluate = () => new Promise((resolve) => (render = resolve));
+    let done = false;
+    const swipe = dispatchPointerAction(page, { x: 10, y: 20 }, { kind: 'swipe', direction: 'down' }).then(() => (done = true));
+    await vi.waitFor(() => expect(render).toBeDefined());
+    expect(done).toBe(false);
+    render();
+    await swipe;
+    expect(done).toBe(true);
   });
 });

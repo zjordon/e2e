@@ -1,12 +1,13 @@
 ---
 title: GitHub Actions
-description: Run web, iOS, and Android tests on GitHub Actions, upload the reports, and post the results on the pull request.
-icon: "/images/icons/github-actions.svg"
+description: "Run e2e web, iOS, and Android tests on GitHub Actions with ready-to-copy workflows, upload the reports, and post the results on the pull request."
+"og:image": "https://e2e.com/docs/images/og/ci/github-actions.png?v=1a59aebfc8"
+"twitter:image": "https://e2e.com/docs/images/og/ci/github-actions.png?v=1a59aebfc8"
 ---
 
 import { SetupPrompt } from '../snippets/setup-prompt-card.jsx';
 
-export const setupPrompt = `Add a GitHub Actions workflow that runs this project's e2e tests. Docs: \`https://e2e.tester.army/docs/ci/github-actions.md\` and \`https://e2e.tester.army/docs/ci.md\`
+export const setupPrompt = `Add a GitHub Actions workflow that runs this project's e2e tests. Docs: \`https://e2e.com/docs/ci/github-actions.md\` and \`https://e2e.com/docs/ci.md\`
 
 1. Read both pages. Use the web workflow for web targets and the iOS and Android workflow for mobile targets.
 2. Adapt the workflow to this project: package manager, Node version, how the app starts or builds, and the app paths.
@@ -15,7 +16,10 @@ export const setupPrompt = `Add a GitHub Actions workflow that runs this project
 5. After I push, read the job log and fix errors until the job passes.`;
 
 These two workflows run web targets, and iOS and Android targets. For CI
-defaults, model keys, and exit codes, see the [CI overview](/ci).
+defaults, model keys, and exit codes, see [Continuous integration](/ci).
+`e2e init --ci github-actions` writes these jobs for your targets and
+package manager, with the build for an Expo or bare React Native app; see
+[CI pipeline](/reference/cli#ci-pipeline).
 
 <SetupPrompt>
 
@@ -51,11 +55,15 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: pnpm/action-setup@9fd676a19091d4595eefd76e4bd31c97133911f1 # v4.2.0
-      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: 26
           cache: pnpm
       - run: pnpm install --frozen-lockfile
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/ms-playwright
+          key: playwright-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('pnpm-lock.yaml') }}
 
       - name: Install browsers
         run: pnpm exec e2e-web install chromium --with-deps
@@ -70,7 +78,7 @@ jobs:
 
       - name: Upload report
         if: ${{ !cancelled() }}
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: e2e-report
           path: |
@@ -80,7 +88,7 @@ jobs:
 
       - name: Upload artifacts
         if: ${{ !cancelled() }}
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: e2e-artifacts
           path: .e2e/results
@@ -90,8 +98,35 @@ jobs:
 
 `npx e2e` runs the version the lockfile installs. The
 [install command](/reference/web#installing-browsers) downloads the browsers
-for the engine's pinned Playwright version, with their system libraries. A
+for the engine's pinned Playwright version, with their system libraries; the
+cache step skips the download until the lockfile changes. A
 test that passed on retry keeps its failed attempt's evidence in the upload.
+
+## Cache the timings history
+
+Restore and save [`.e2e/timings.json`](/ci#cache-the-timings-history) with
+`actions/cache`, so a fresh runner starts the longest files first. Add the
+step before the run:
+
+```yaml
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: .e2e/timings.json
+          key: e2e-timings-${{ github.ref_name }}-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: |
+            e2e-timings-${{ github.ref_name }}-
+            e2e-timings-main-
+```
+
+Each run, and each rerun, saves a new entry and restores the newest one for its branch. A pull
+request can read the base branch's cache but not write to it, so a first run
+on a new branch starts from the history of `main`.
+
+The step saves after the job passes. To save after a failed run too, use
+`actions/cache/restore` before the run and `actions/cache/save` after it with
+`if: ${{ !cancelled() }}`. The history only helps with
+[`workers`](/reference/config#workers) of 2 or more, and the workflow above
+runs one.
 
 ## iOS and Android
 
@@ -118,7 +153,7 @@ jobs:
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: 26
           cache: npm
@@ -134,8 +169,8 @@ jobs:
             -derivedDataPath build
       - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
-          path: ~/.agent-device
-          key: agent-device-${{ runner.os }}-${{ hashFiles('package-lock.json') }}
+          path: ~/.agent-device/apple-runner/derived
+          key: agent-device-runner-${{ runner.os }}-${{ hashFiles('package-lock.json') }}
 
       - name: Boot a simulator and install the app
         run: |
@@ -147,7 +182,7 @@ jobs:
         env:
           AI_GATEWAY_API_KEY: ${{ secrets.AI_GATEWAY_API_KEY }}
 
-      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: ${{ !cancelled() }}
         with:
           name: e2e-ios
@@ -159,11 +194,11 @@ jobs:
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: 26
           cache: npm
-      - uses: actions/setup-java@de7274f081f381c8f8158605e0321c36c376e2e6 # v6.0.1
+      - uses: actions/setup-java@b843ebf9b913146b38da2eaa7aeddf76074ae1ad # v6.1.0
         with:
           distribution: temurin
           java-version: 17
@@ -193,7 +228,7 @@ jobs:
         env:
           AI_GATEWAY_API_KEY: ${{ secrets.AI_GATEWAY_API_KEY }}
 
-      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: ${{ !cancelled() }}
         with:
           name: e2e-android
@@ -205,7 +240,7 @@ The emulator runner action runs each `script` line in a new shell and stops
 the emulator when the step ends. Install and run in the same step.
 
 This repository's own
-[`mobile.yml`](https://github.com/tester-army/e2e/blob/main/.github/workflows/mobile.yml)
+[`mobile.yml`](https://github.com/e2e-inc/e2e/blob/main/.github/workflows/mobile.yml)
 adds a cached Expo build per native fingerprint, two simulators for two
 workers, and a `--last-failed` rerun.
 
@@ -225,7 +260,7 @@ env; the workflows above are read-only. See [Setup](/github#setup). A fork's
   <Card title="Pull request comments" icon="code-pull-request" href="/github">
     One comment per run, edited in place on a rerun.
   </Card>
-  <Card title="CI overview" icon="rotate" href="/ci">
+  <Card title="Continuous integration" icon="rotate" href="/ci">
     CI defaults, sharding, reruns, and exit codes.
   </Card>
 </CardGroup>

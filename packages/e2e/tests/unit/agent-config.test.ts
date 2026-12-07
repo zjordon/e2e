@@ -1,15 +1,17 @@
 import { APICallError, createGateway } from 'ai';
 import { describe, expect, it, vi } from 'vitest';
-import { resolveConfig, type CliOverrides } from '../../src/config/resolve.ts';
+import { type CliOverrides } from '@e2e-dev/core/lib/config/resolve';
+import { resolveConfig } from '../../src/config/resolve-run.ts';
 import { z } from 'zod';
-import { defineTool } from '../../src/agent/tool.ts';
-import { createToolLoopExecutor } from '../../src/agent/tool-loop.ts';
-import { TRANSPORT_RETRIES } from '../../src/agent/model/sdk.ts';
-import type { SdkLanguageModel } from '../../src/agent/ai-sdk.ts';
-import type { E2EConfig } from '../../src/types.ts';
-import { HARNESS_TOOL_NAMES } from '../../src/agent/action-names.ts';
+import { defineTool } from '@e2e-dev/core/lib/agent/tool';
+import { createToolLoopExecutor } from '@e2e-dev/core/lib/agent/tool-loop';
+import { TRANSPORT_RETRIES } from '@e2e-dev/core/lib/agent/model/sdk';
+import type { SdkLanguageModel } from '@e2e-dev/core/lib/agent/ai-sdk';
+import type { E2EConfig } from '../../src/run-types.ts';
+import { HARNESS_TOOL_NAMES } from '@e2e-dev/core/lib/agent/action-names';
 import { FINDING_TOOL_NAME } from '../../src/explore/executor.ts';
-import { recordingTools } from '../../src/mcp/recording.ts';
+import { recordingTools } from '../../src/session-tools/recording.ts';
+import { stubEngine } from '../helpers/fake-engine.ts';
 
 const ROOT = '/tmp/e2e-agent-config-project';
 const BASE_ENV = { APP_URL: 'http://localhost:3000' } as NodeJS.ProcessEnv;
@@ -31,7 +33,7 @@ function resolve(
   env: NodeJS.ProcessEnv = BASE_ENV,
   cli?: CliOverrides,
 ) {
-  return resolveConfig({ targets: [{ name: 'web', platform: 'web' }], ...raw }, {
+  return resolveConfig({ targets: [{ name: 'web', engine: stubEngine('web') }], ...raw }, {
     projectRoot: ROOT,
     env,
     ...(cli === undefined ? {} : { cli }),
@@ -43,6 +45,20 @@ describe('agent config defaults', () => {
     expect(resolve({}).agent.providerOptions).toBeUndefined();
     const providerOptions = { openai: { reasoningEffort: 'low' }, google: { thinkingConfig: { thinkingBudget: 0 } } };
     expect(resolve({ agents: { default: { providerOptions } } }).agent.providerOptions).toEqual(providerOptions);
+  });
+
+  it('leaves out an agent, a tool, and a provider set to undefined', () => {
+    const lookup = readOnlyTool();
+    const config = resolve({
+      agents: {
+        buyer: undefined,
+        default: { tools: { lookup, other: undefined }, providerOptions: { openai: { reasoningEffort: 'low' }, google: undefined } },
+      },
+    });
+    expect([...config.agents.keys()]).toEqual(['default']);
+    expect(config.agent.tools).toStrictEqual({ lookup });
+    expect(config.agent.providerOptions).toStrictEqual({ openai: { reasoningEffort: 'low' } });
+    expect(config.configDigest).toBe(resolve({ agents: { default: { tools: { lookup }, providerOptions: { openai: { reasoningEffort: 'low' } } } } }).configDigest);
   });
 
   it('rejects agent.providerOptions that is not a record of provider records', () => {
@@ -79,6 +95,10 @@ describe('agent config defaults', () => {
       /agents\.default\.judgmentTimeout must be a positive/,
     );
     expect(() => resolve({ agents: { default: { judgmentTimeout: 1.5 } } })).toThrow(/agents\.default\.judgmentTimeout/);
+    expect(resolve({ agents: { default: { judgmentTimeout: 2 ** 31 - 1 } } }).agent.judgmentTimeout).toBe(2 ** 31 - 1);
+    expect(() => resolve({ agents: { default: { judgmentTimeout: 2 ** 31 } } })).toThrow(
+      'agents.default.judgmentTimeout must be at most 2147483647 milliseconds, got 2147483648',
+    );
   });
 
   it('rejects unknown agent keys with the nearest one, including the removed cache mode', () => {
@@ -100,11 +120,41 @@ describe('agent config defaults', () => {
 
   it('rejects context larger than the agent-context limit', () => {
     expect(() => resolve({ agents: { default: { context: 'x'.repeat(16_385) } } })).toThrow(
-      'agents.default.context is 16385 bytes; the maximum is 16384',
+      'agents.default.context is 16385 bytes; the maximum is 16384, raise it with agents.default.maxContextBytes (up to 65536)',
     );
     expect(resolve({ agents: { default: { context: 'x'.repeat(16_384) } } }).agent.context).toHaveLength(16_384);
     expect(resolve({ agents: { default: { context: 'be terse' } } }).agent.context).toBe('be terse');
     expect(() => resolve({ agents: { default: { context: 5 } } } as never)).toThrow('agents.default.context must be a string');
+  });
+
+  it('moves the agent-context limit per agent with maxContextBytes', () => {
+    const long = 'x'.repeat(40_000);
+    const config = resolve({ agents: { default: { context: long, maxContextBytes: 40_000 }, ux: { context: 'short' } } });
+    const atCeiling = { maxContextBytes: 65_536, maxInputTokens: 200_000 };
+    expect(resolve({ agents: { default: { context: 'x'.repeat(65_536), ...atCeiling } } }).agent.context).toHaveLength(65_536);
+    expect(() => resolve({ agents: { default: { context: 'x'.repeat(65_537), ...atCeiling } } })).toThrow(
+      /^agents\.default\.context is 65537 bytes; the maximum is 65536$/,
+    );
+    expect(config.agent).toMatchObject({ context: long, maxContextBytes: 40_000 });
+    expect(config.agents.get('ux')!.maxContextBytes).toBe(16_384);
+    expect(() => resolve({ agents: { default: { maxContextBytes: 40_000 }, ux: { context: long } } })).toThrow(
+      'agents.ux.context is 40000 bytes; the maximum is 16384',
+    );
+    expect(() => resolve({ agents: { default: { context: 'x'.repeat(2_000), maxContextBytes: 1_024 } } })).toThrow(
+      'agents.default.context is 2000 bytes; the maximum is 1024',
+    );
+    expect(() => resolve({ agents: { default: { context: 'x'.repeat(60_000), maxContextBytes: 65_536 } } })).toThrow(
+      'agents.default.context is 60000 bytes, which leaves no room for the screen under agents.default.maxInputTokens 64000 (a request is counted in bytes); set agents.default.maxInputTokens to at least 65120',
+    );
+    expect(resolve({ agents: { default: { context: 'x'.repeat(60_000), maxContextBytes: 65_536, maxInputTokens: 65_120 } } }).agent.maxInputTokens).toBe(65_120);
+    for (const maxContextBytes of [1_023, 65_537, 2_000.5]) {
+      expect(() => resolve({ agents: { default: { maxContextBytes } } })).toThrow(
+        'agents.default.maxContextBytes must be an integer from 1024 through 65536',
+      );
+    }
+    expect(() => resolve({ agents: { default: { maxAgentContextBytes: 40_000 } } } as never)).toThrow(
+      'agents.default.maxAgentContextBytes was removed: use maxContextBytes',
+    );
   });
 });
 
@@ -189,22 +239,26 @@ describe('the built-in agent options', () => {
     const plain = { description: 'raw', inputSchema: z.object({}), execute: async () => 'x' };
     expect(() => resolve({ agents: { default: { tools: { raw: plain } } } } as never)).toThrow(/^agents\.default\.tools\.raw was not created with defineTool/);
     expect(() => resolve({ agents: { default: { tools: [readOnlyTool()] } } } as never)).toThrow(/^agents\.default\.tools must be an object of tools by name/);
+    expect(() => resolve({ agents: { ux: { tools: { ['__proto__']: readOnlyTool() } } } })).toThrow('agents.ux.tools.__proto__: __proto__ cannot name a tool');
     for (const name of ['tap', 'observe', 'screenshot']) {
       expect(() => resolve({ agents: { ux: { tools: { [name]: readOnlyTool() } } } })).toThrow(
         `agents.ux.tools.${name}: the ${name} tool name is reserved for the agent's own tools`,
       );
     }
+    const factory = vi.fn(readOnlyTool);
+    expect(() => resolve({ agents: { ux: { tools: { tap: factory } } } })).toThrow("agents.ux.tools.tap: the tap tool name is reserved for the agent's own tools");
+    expect(factory).not.toHaveBeenCalled();
   });
 
   it('rejects the names of the tools the harness adds in an agent step, an e2e mcp session, and explore', () => {
-    const where = { complete_step: 'every agent step', locate: 'an e2e mcp session', start_recording: 'an e2e mcp session', stop_recording: 'an e2e mcp session', report_finding: 'e2e explore' };
+    const where = { complete_step: 'every agent step', locate: 'an e2e mcp session', run_code: 'an e2e mcp session', test_lines: 'an e2e mcp session', start_recording: 'an e2e mcp session', stop_recording: 'an e2e mcp session', report_finding: 'e2e explore' };
     for (const [name, surface] of Object.entries(where)) {
       expect(() => resolve({ agents: { ux: { tools: { [name]: readOnlyTool() } } } })).toThrow(
         `agents.ux.tools.${name}: the ${name} tool name is reserved for the tool the harness adds in ${surface}; rename it`,
       );
     }
     // The list is the tools those surfaces really add.
-    const sessionTools = Object.keys({ locate: true, ...recordingTools({} as never) });
+    const sessionTools = Object.keys({ locate: true, run_code: true, test_lines: true, ...recordingTools({} as never) });
     expect([...HARNESS_TOOL_NAMES.keys()].toSorted()).toEqual(['complete_step', FINDING_TOOL_NAME, ...sessionTools].toSorted());
   });
 
@@ -335,18 +389,18 @@ describe('run limits', () => {
   it('fills the per-agent limits with the largest any configured agent may use, whichever runs', () => {
     const agents = {
       default: { maxObservationBytes: 4_096, maxInputTokens: 200_000 },
-      ux: { maxObservationBytes: 65_536, maxInputTokens: 8_000 },
+      ux: { maxObservationBytes: 65_536, maxInputTokens: 8_000, maxContextBytes: 32_768 },
     };
     for (const selected of [undefined, ['ux']]) {
       const config = resolve({ agents }, BASE_ENV, selected === undefined ? undefined : { agents: selected });
-      expect(config.limits).toMatchObject({ maxObservationBytes: 65_536, maxModelTokensPerCall: 200_000, maxLedgerBytes: 8_192 });
+      expect(config.limits).toMatchObject({ maxAgentContextBytes: 32_768, maxObservationBytes: 65_536, maxModelTokensPerCall: 200_000, maxLedgerBytes: 8_192 });
     }
     // The implicit default agent counts too.
-    expect(resolve({ agents: { ux: { maxInputTokens: 8_000 } } }).limits.maxModelTokensPerCall).toBe(64_000);
+    expect(resolve({ agents: { ux: { maxInputTokens: 8_000, maxContextBytes: 1_024 } } }).limits).toMatchObject({ maxModelTokensPerCall: 64_000, maxAgentContextBytes: 16_384 });
   });
 
   it('rejects the removed limits key, naming each replacement', () => {
-    expect(() => resolve({ limits: { maxModelTokensPerCall: 1_000 } } as never)).toThrow(/^limits was removed: set maxInputTokens on each agent/);
+    expect(() => resolve({ limits: { maxModelTokensPerCall: 1_000 } } as never)).toThrow(/^limits was removed: set maxInputTokens \(it was limits\.maxModelTokensPerCall\) and maxContextBytes \(it was limits\.maxAgentContextBytes\) on each agent/);
     expect(() => resolve({ limits: {} } as never)).toThrow(/^limits was removed: /);
     expect(() => resolve({ agents: { default: { limits: {} } } } as never)).toThrow(/^agents\.default\.limits was removed: set maxInputTokens/);
   });
@@ -356,7 +410,7 @@ describe('model error classification', () => {
   it('separates an aborted attempt from an elapsed step budget', async () => {
     // A slow provider is a test timeout (exit 1); only an aborted attempt is a
     // runner cancellation (exit 3). Verified through the public adapter.
-    const { createModelAdapter } = await import('../../src/agent/model/sdk.ts');
+    const { createModelAdapter } = await import('@e2e-dev/core/lib/agent/model/sdk');
     const model = createGateway({ apiKey: 'x', baseURL: 'https://127.0.0.1:1/v1' }).languageModel('openai/unreachable');
     const adapter = createModelAdapter({ provider: model.provider, id: model.modelId, model });
 
@@ -419,7 +473,7 @@ const TRANSPORT_BACKOFF_BUDGET_MS = 120_000;
 
 /** Builds the adapter for a caller-supplied AI SDK model instance. */
 async function instanceAdapter(model: unknown) {
-  const { createModelAdapter } = await import('../../src/agent/model/sdk.ts');
+  const { createModelAdapter } = await import('@e2e-dev/core/lib/agent/model/sdk');
   return createModelAdapter({
     provider: 'scripted',
     id: 'always-fails',

@@ -1,12 +1,13 @@
 import type { Tool, ToolSet } from 'ai';
 import { z } from 'zod';
 import { beforeAll, describe, expect, it, vi } from 'vitest';
-import { loadAiSdk } from '../../src/agent/ai-sdk.ts';
-import { createGrammarTools } from '../../src/agent/primitives.ts';
-import { ScreenPresenter } from '../../src/agent/screen-update.ts';
-import { TestError } from '../../src/internal/errors.ts';
-import { createSessionCatalog } from '../../src/mcp/catalog.ts';
-import { catalogLine, describeToolDetail, errorResult, invokeTool, resultFromOutput, toolJsonSchema } from '../../src/mcp/tools.ts';
+import { loadAiSdk } from '@e2e-dev/core/lib/agent/ai-sdk';
+import { createGrammarTools } from '@e2e-dev/core/lib/agent/primitives';
+import { ScreenPresenter } from '@e2e-dev/core/lib/agent/screen-update';
+import { TestError } from '@e2e-dev/core/lib/internal/errors';
+import { defineTool } from '@e2e-dev/core/lib/agent/tool';
+import { createSessionCatalog } from '../../src/session-tools/catalog.ts';
+import { catalogLine, catalogTool, describeToolDetail, errorResult, firstScreenLine, invokeTool, resultFromOutput, toolJsonSchema } from '../../src/session-tools/tools.ts';
 import { fakeExecutorContext } from '../helpers/fake-executor-context.ts';
 
 const extra = { signal: new AbortController().signal };
@@ -32,6 +33,29 @@ describe('catalogLine', () => {
     const line = catalogLine('long', long, false);
     expect(line.length).toBeLessThan(200);
     expect(line.endsWith('…')).toBe(true);
+  });
+
+  it('redacts a secret that spans the catalog sentence cutoff', () => {
+    const secret = 'private. part is not for the catalog';
+    const tool = { ...tap, description: `Uses ${secret}. More details.` };
+    expect(catalogLine('tap', tool, false, (value) => value.replaceAll(secret, '<secret:token>')))
+      .toBe('- tap {target, times?}: Uses <secret:token>.');
+  });
+});
+
+describe('firstScreenLine', () => {
+  const observation = { revision: 'b1', text: '#n1 document "Home"\n #n2 button "Save"', truncated: false, path: '/', viewport: { width: 1280, height: 720 } };
+
+  it('names the screen, says results are changes against it, and points at observe', () => {
+    expect(firstScreenLine(new ScreenPresenter(), observation)).toBe(
+      'Screen: revision b1, path /, 2 nodes, not listed. Action results report changes against it; call {tool: "observe"} lists its nodes.',
+    );
+  });
+
+  it('points at screenshot when the screen has no tree to list', () => {
+    expect(firstScreenLine(new ScreenPresenter(), { ...observation, text: '[semantic capture unavailable: no nodes were read]', treeUnavailable: true })).toBe(
+      'Screen: revision b1, path /, semantic capture unavailable; call {tool: "screenshot"} shows it.',
+    );
   });
 });
 
@@ -101,14 +125,16 @@ describe('invokeTool', () => {
 
   it("refuses an argument the session catalog's observe and locate do not declare", async () => {
     const { context, dispatched } = fakeExecutorContext();
-    const resolveAll = vi.fn(async () => []);
+    const resolveNow = vi.fn(async () => []);
     const { tools } = createSessionCatalog({
       context,
       screen: new ScreenPresenter(),
-      locator: { resolveAll } as never,
+      locator: { resolveNow } as never,
       session: {} as never,
       tools: {},
       redaction: { redact: (text) => text, redactCut: (text) => text },
+      projectRoot: '/project',
+      attemptDir: '/project/.e2e/results/attempt',
       recorder: undefined,
       warn: () => undefined,
     });
@@ -121,7 +147,28 @@ describe('invokeTool', () => {
       message: 'call locate: Unrecognized key: "selector"; tools {tool: "locate"} shows its arguments',
     });
     expect(dispatched).toEqual([]);
-    expect(resolveAll).not.toHaveBeenCalled();
+    expect(resolveNow).not.toHaveBeenCalled();
+  });
+
+  it('resolves only own catalog names, and serves a project tool named like an inherited member', () => {
+    const { context } = fakeExecutorContext();
+    const warn = vi.fn();
+    const catalog = createSessionCatalog({
+      context,
+      screen: new ScreenPresenter(),
+      locator: {} as never,
+      session: {} as never,
+      tools: { toString: defineTool(tap, { mutates: false }) },
+      redaction: { redact: (text) => text, redactCut: (text) => text },
+      projectRoot: '/project',
+      recorder: undefined,
+      warn,
+    });
+    expect(warn).not.toHaveBeenCalled();
+    expect(catalog.project.has('toString')).toBe(true);
+    expect(catalogTool(catalog, 'toString')).toBeDefined();
+    expect(catalogTool(catalog, 'constructor')).toBeUndefined();
+    expect(catalogTool(catalog, '__proto__')).toBeUndefined();
   });
 
   it('lets a tool failure propagate with its code, for the host to render', async () => {

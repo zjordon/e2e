@@ -1,12 +1,13 @@
 ---
 title: Bitrise
-description: Run iOS and Android tests on Bitrise with one workflow for each platform in a pipeline.
-icon: "/images/icons/bitrise.svg"
+description: "Run iOS and Android end-to-end tests on Bitrise with one e2e workflow for each platform in a pipeline, and keep the reports as artifacts."
+"og:image": "https://e2e.com/docs/images/og/ci/bitrise.png?v=24966c34af"
+"twitter:image": "https://e2e.com/docs/images/og/ci/bitrise.png?v=24966c34af"
 ---
 
 import { SetupPrompt } from '../snippets/setup-prompt-card.jsx';
 
-export const setupPrompt = `Add a Bitrise pipeline that runs this project's e2e tests on iOS and Android. Docs: \`https://e2e.tester.army/docs/ci/bitrise.md\` and \`https://e2e.tester.army/docs/ci.md\`
+export const setupPrompt = `Add a Bitrise pipeline that runs this project's e2e tests on iOS and Android. Docs: \`https://e2e.com/docs/ci/bitrise.md\` and \`https://e2e.com/docs/ci.md\`
 
 1. Read both pages.
 2. Add the workflows to \`bitrise.yml\`. Adapt the project paths, scheme, stacks, and Node version to this project.
@@ -35,7 +36,7 @@ format_version: '25'
 default_step_lib_source: https://github.com/bitrise-io/bitrise-steplib.git
 
 tools:
-  nodejs: 22:installed
+  nodejs: 24:latest
 
 pipelines:
   e2e:
@@ -155,7 +156,7 @@ run, but agent judgments and unrecorded `agent.act` steps fail. See [Model crede
 ## Next
 
 <CardGroup cols={2}>
-  <Card title="CI overview" icon="rotate" href="/ci">
+  <Card title="Continuous integration" icon="rotate" href="/ci">
     CI defaults, sharding, reruns, and exit codes.
   </Card>
   <Card title="Hosted devices" icon="cloud" href="/mobile#hosted-devices">

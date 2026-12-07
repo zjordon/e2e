@@ -3,8 +3,8 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import { AppError } from 'agent-device';
-import { EngineError, TestError, type OperationContext, type SemanticNode } from 'e2e/engine';
-import { isRunnerFailure, isSnapshotPresentationFailure, staleOr, translateError } from '../../src/errors.ts';
+import { EngineError, TestError, type OperationContext, type SemanticNode } from '@e2e-dev/core/engine';
+import { isAppNotInstalled, isRunnerFailure, isSnapshotPresentationFailure, staleOr, translateError } from '../../src/errors.ts';
 import { SETTINGS_SNAPSHOT } from '../helpers/fake-client.ts';
 import { boot, harness, PROJECT_ROOT, type Harness } from '../helpers/harness.ts';
 import { ignoreTrace, noSecrets } from '../helpers/secrets.ts';
@@ -22,16 +22,20 @@ describe('error translation', () => {
       code: 'INVALID_STATE',
       retryable: false,
     });
-    expect(translateError(new Error('No active app session. Run open first.'), 'snapshot')).toMatchObject({
-      code: 'INVALID_STATE',
-    });
     // What `appstate` says once `close` ended the session; the harness reports it as APP_NOT_OPEN.
     expect(
       translateError(
-        new AppError('INVALID_ARGS', 'appstate requires an active session or an explicit device selector (e.g. --platform ios).'),
+        new AppError('INVALID_ARGS', 'appstate requires an active session or an explicit device selector (e.g. --platform ios).', {
+          reason: 'session_or_device_selector_required',
+          dispatched: 'no',
+        }),
         'device.foregroundApp',
       ),
     ).toMatchObject({ code: 'INVALID_STATE', retryable: false });
+    // Keyed on the code and reason, never the text: a message that only reads like a missing session stays an engine failure.
+    expect(translateError(new AppError('INVALID_ARGS', 'appstate requires an active session'), 'device.foregroundApp')).toMatchObject({
+      code: 'ENGINE_FAILURE',
+    });
     expect(
       translateError(
         new AppError('SESSION_NOT_FOUND', 'iOS appstate requires an active session on the target device. Run open first.'),
@@ -47,6 +51,13 @@ describe('error translation', () => {
         'device.setClipboard',
       ),
     ).toMatchObject({ code: 'UNSUPPORTED_CAPABILITY' });
+    // An agent-device 0.21.42 daemon, as a provider may pin, has no lock-screen runtime and says so as COMMAND_FAILED.
+    expect(
+      translateError(
+        new AppError('COMMAND_FAILED', 'lock-screen has no runtime execution on the generic route', { reason: 'generic-route-runtime-missing' }),
+        'device.lock',
+      ),
+    ).toMatchObject({ code: 'UNSUPPORTED_CAPABILITY', message: expect.stringContaining('lock-screen has no runtime execution') });
   });
 
   it('keeps a timeout the device reports under ENGINE_FAILURE with its text and hint, never OPERATION_TIMEOUT', () => {
@@ -82,6 +93,57 @@ describe('error translation', () => {
     expect(translateError(refused, 'observe')).toMatchObject({ code: 'ENGINE_FAILURE' });
   });
 
+  it.each(['no', 'unknown', undefined] as const)('retries a moving target only when no input was dispatched (%s)', (dispatched) => {
+    const cause = new AppError('COMMAND_FAILED', 'Target position was not confirmed', {
+      reason: 'target_still_moving',
+      ...(dispatched === undefined ? {} : { dispatched }),
+    });
+    expect(staleOr(cause, 'perform tap')).toMatchObject({
+      code: dispatched === 'no' ? 'NODE_STALE' : 'ENGINE_FAILURE',
+      retryable: dispatched === 'no',
+      cause,
+    });
+  });
+
+  // Each refusal as agent-device 0.21.36 sends it when something else is drawn where the touch would land.
+  it.each([
+    [
+      'target_covered',
+      '@e12 is covered by another visible element and cannot be tapped safely',
+      'Covered by Toolbar "Back Next". Dismiss or close that element, scroll the target clear of it, or inspect with snapshot/screenshot before retrying.',
+    ],
+    [
+      'tap_keyboard_occludes_target',
+      '@e12 is behind the visible keyboard and cannot be tapped safely',
+      "The visible keyboard covers this target, so the tap would land on a key instead of on it. End editing first: tap the app's own Done/Cancel/close control.",
+    ],
+  ] as const)('fails a tap agent-device refused as %s with NOT_ACTIONABLE and its hint', (reason, text, hint) => {
+    const refused = new AppError('COMMAND_FAILED', text, { reason, hint, dispatched: 'no' });
+    const failure = staleOr(refused, 'perform tap');
+    expect(failure).toMatchObject({ code: 'NOT_ACTIONABLE', retryable: false, cause: refused });
+    expect(failure.message).toBe(`perform tap failed: ${text} Hint: ${hint}`);
+    // A refusal that may have sent input is not the test's to fix.
+    expect(staleOr(new AppError('COMMAND_FAILED', text, { reason, hint, dispatched: 'unknown' }), 'perform tap')).toMatchObject({
+      code: 'ENGINE_FAILURE',
+    });
+  });
+
+  // As agent-device 0.21.37 sends it for a ref aimed from a capture without the window's screen origin.
+  it('fails an action agent-device refused as window-origin-unknown with NOT_ACTIONABLE, the offset bounds, and the tapAt move', () => {
+    const text = 'Ref @e2 has no established screen-coordinate origin';
+    const hint = 'Take a fresh snapshot after the accessibility channel recovers, or use screenshot to choose screen coordinates.';
+    const refused = new AppError('COMMAND_FAILED', text, { reason: 'window-origin-unknown', hint, dispatched: 'no' });
+    const failure = staleOr(refused, 'perform tap');
+    expect(failure).toMatchObject({ code: 'NOT_ACTIONABLE', retryable: false, cause: refused });
+    // agent-device's hint names its CLI; the failure names the test's move instead.
+    expect(failure.message).toBe(
+      `perform tap failed: ${text} Hint: Nothing was sent. The app's window has no known position on the screen, so node bounds, boundingBox() included, may be offset from screen coordinates. For a tap, tap a screen point with screen.tapAt(), not one taken from those bounds.`,
+    );
+    expect(
+      staleOr(new AppError('COMMAND_FAILED', text, { reason: 'window-origin-unknown', hint, dispatched: 'unknown' }), 'perform tap'),
+    ).toMatchObject({ code: 'ENGINE_FAILURE' });
+  });
+
   it('maps the rest to ENGINE_FAILURE with the text, a ref named in a message without a stale reason included', () => {
     expect(staleOr(new Error('ref @e12 not found in the current snapshot'), 'perform tap')).toMatchObject({
       code: 'ENGINE_FAILURE',
@@ -111,6 +173,16 @@ describe('error translation', () => {
       hint: 'Check command arguments and run --help for usage examples.',
     });
     expect(translateError(advised, 'device.setPermission').message).toBe('device.setPermission failed: permission setting requires an active app in session');
+  });
+
+  it("drops the per-code default hint the daemon carries over, which names agent-device's CLI", () => {
+    const missing = new AppError('APP_NOT_INSTALLED', 'No app found matching "e2eBenchmark"', {
+      hint: 'Run apps to discover the exact installed package or bundle id, or install the app before open.',
+    });
+    const translated = translateError(missing, 'open e2eBenchmark');
+    expect(translated.message).toBe('open e2eBenchmark failed: No app found matching "e2eBenchmark"');
+    expect(isAppNotInstalled(translated)).toBe(true);
+    expect(isAppNotInstalled(translateError(new AppError('COMMAND_FAILED', 'plain'), 'open x'))).toBe(false);
   });
 
   it('turns an AbortError into CANCELLED', () => {
@@ -274,13 +346,15 @@ describe('automation runner failures through the engine', () => {
     await expect(h.prepare(prepareInfo(lines))).rejects.toMatchObject({
       message: expect.stringContaining('npx agent-device daemon stop'),
     });
-    expect(lines).toEqual(['booting iPhone 17 Pro (1 of 1)', 'booting iPhone 17 Pro (1 of 1)']);
+    // A failed open is timed too: the step times are logged as the error propagates.
+    const stepTimes = expect.stringMatching(/^iPhone 17 Pro: boot \d+\.\ds, iOS runner \d+\.\ds, open Settings \d+\.\ds$/);
+    expect(lines).toEqual(['booting iPhone 17 Pro (1 of 1)', stepTimes, 'booting iPhone 17 Pro (1 of 1)', stepTimes]);
 
     h.fake.respond('apps.open', () => {
       throw new Error('runner still installing');
     });
     await h.prepare(prepareInfo(lines));
-    expect(lines[3]).toMatch(/Settings did not open.*runner still installing/);
+    expect(lines[5]).toMatch(/Settings did not open.*runner still installing/);
   });
 
   it('closes every session a failed warm-up opened at finish, and still releases the leases when a close fails', async () => {

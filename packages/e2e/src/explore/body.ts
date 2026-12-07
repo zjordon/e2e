@@ -7,14 +7,15 @@
  * three failed or blocked steps in a row, the step cap, or the clock end the
  * run with a closing assessment; findings of kind `issue` fail the run; a run
  * that explored nothing and found nothing, or whose charters were all blocked,
- * stays blocked.
+ * stays blocked. A change the planner skips, with nothing a user can see,
+ * ends `skipped` and passes.
  */
 
-import { AgentError, isAgentError } from '../agent/error.ts';
-import { BLOCKABLE_CODES } from '../agent/executor.ts';
-import { credentials } from '../secrets.ts';
+import { AgentError, isAgentError } from '@e2e-dev/core/lib/agent/error';
+import { BLOCKABLE_CODES } from '@e2e-dev/core/lib/agent/executor';
+import { credentials } from '@e2e-dev/core/lib/secrets';
 import type { ReportExplore, ReportExploreStep } from '../report/build.ts';
-import type { Agent, AgentErrorCode, AgentParams, TestFn } from '../types.ts';
+import type { Agent, AgentErrorCode, AgentParams, TestFn } from '@e2e-dev/core/lib/types';
 import { planNext, type PlanAccount, type PlanDecision } from './plan.ts';
 import type { ExploreState } from './state.ts';
 
@@ -36,10 +37,10 @@ export interface ExploreBodyOptions {
   /** Each step's own deadline, before the run's remaining time caps it. */
   readonly stepTimeoutMs: number;
   /**
-   * Whether to open the app first. `app.open()` needs a target with a declared
-   * URL; a device target without one is explored where the last test, or the
-   * run's warm-up, left the app. A restored session leaves no page open, so
-   * the app is opened with one too.
+   * Whether to open the app first: the target's URL, or the pinned app a
+   * device launches fresh. A target with neither is explored where the
+   * engine left it. A restored session leaves no page open, so the app is
+   * opened with one too.
    */
   readonly openApp: boolean;
   /** The saved session the attempt restored, which the planner is told it starts signed in with. */
@@ -50,6 +51,12 @@ export interface ExploreBodyOptions {
    * password itself never reaches the model.
    */
   readonly accounts?: readonly PlanAccount[] | undefined;
+  /**
+   * The code change the run explores (`--changed-since`), which the planner
+   * plans from; `skippable` when the context shows the whole change and the
+   * goal is the default one, the one case the planner may skip it.
+   */
+  readonly change?: { readonly skippable: boolean } | undefined;
   readonly now?: (() => number) | undefined;
 }
 
@@ -65,6 +72,7 @@ interface Loop {
   readonly state: ExploreState;
   readonly accounts: readonly PlanAccount[];
   readonly session: string | undefined;
+  readonly change: { readonly skippable: boolean } | undefined;
   /** The accounts with their passwords as secrets, once resolved; undefined when none is configured. */
   readonly secrets: AgentParams | undefined;
   readonly stepTimeoutMs: number;
@@ -87,9 +95,14 @@ export function createExploreBody(options: ExploreBodyOptions): TestFn {
         : Object.fromEntries(
             accounts.map((account) => [account.name, { username: account.username, password: credentials.user(account.name).password }]),
           );
-    const ending = await runSteps({ agent, state, accounts, session: options.session, secrets, stepTimeoutMs: options.stepTimeoutMs, remaining: () => deadline - now() });
-    state.end(ending.ended, ending.summary);
-    conclude(state);
+    try {
+      const ending = await runSteps({ agent, state, accounts, session: options.session, change: options.change, secrets, stepTimeoutMs: options.stepTimeoutMs, remaining: () => deadline - now() });
+      state.end(ending.ended, ending.summary);
+      conclude(state);
+    } finally {
+      // A finding tool abandoned at a step deadline may still be saving its screenshot; it lands after the verdict, so it is refused.
+      state.close();
+    }
   };
 }
 
@@ -113,6 +126,7 @@ async function runSteps(loop: Loop): Promise<Ending> {
         reason: stop?.reason,
         accounts: loop.accounts,
         session: loop.session,
+        change: loop.change === undefined ? undefined : { skippable: loop.change.skippable && state.steps.length === 0 && stop === undefined },
         remainingMs: remaining(),
         timeoutMs: Math.max(MIN_PLAN_TIMEOUT_MS, Math.min(PLAN_TIMEOUT_MS, remaining())),
       });
@@ -133,6 +147,7 @@ async function runSteps(loop: Loop): Promise<Ending> {
       plan = state.steps.length === 0 ? SURVEY_STEP : CONTINUE_STEP;
     }
     if (plan.kind === 'finish') return { ended: stop?.ended ?? 'finished', summary: plan.summary };
+    if (plan.kind === 'skip') return { ended: 'skipped', summary: plan.summary };
     // Asked to finish, the model planned a step anyway: the budget wins.
     if (stop !== undefined) return { ended: stop.ended };
 
@@ -208,11 +223,12 @@ const CONTINUE_STEP: PlanDecision = {
   kind: 'step',
   title: 'Continue exploring',
   instruction:
-    'Continue the exploration: from the goal in the project context and the previously completed steps, pick the flow or screen the goal names that no step has covered yet, exercise it end to end with realistic inputs, and report any defect you see on the way.',
+    'Continue the exploration: from the goal on the Test: line and the previously completed steps, pick the flow or screen the goal names that no step has covered yet, exercise it end to end with realistic inputs, and report any defect you see on the way.',
 };
 
-/** Turns the record into the run's verdict. */
+/** Turns the record into the run's verdict: a skipped change passes. */
 function conclude(state: ExploreState): void {
+  if (state.ended === 'skipped') return;
   if (state.steps.length === 0 && state.findings.length === 0) {
     throw new AgentError(
       'AUTOMATION_UNSUPPORTED',

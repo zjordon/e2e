@@ -1,5 +1,47 @@
 # @e2e-dev/eas
 
+## 0.3.7
+
+### Patch Changes
+
+- [#2509](https://github.com/e2e-inc/e2e/pull/2509) [`dcfa0b5`](https://github.com/e2e-inc/e2e/commit/dcfa0b503717879865ee532a345357fbde2132b6) Thanks [@leninworld](https://github.com/leninworld)! - Device providers now get the installed agent-device version in `agentDeviceVersion`, including one forced by a package-manager override. With TestMu or Revyl, the provider plugin must then match that installed version.
+
+## 0.3.6
+
+### Patch Changes
+
+- [#2184](https://github.com/e2e-inc/e2e/pull/2184) [`a560224`](https://github.com/e2e-inc/e2e/commit/a5602240c9e37ecf60310b68fb508a0225676524) Thanks [@DeryFerd](https://github.com/DeryFerd)! - The install command now lists `e2e` and `@e2e-dev/mobile`. Installing `@e2e-dev/eas` alone left them out of `package.json`, and with pnpm `e2e.config.ts` could not import them.
+
+- [#2224](https://github.com/e2e-inc/e2e/pull/2224) [`06aa108`](https://github.com/e2e-inc/e2e/commit/06aa108bb858e9acacd06099a38fe7633cee2060) Thanks [@okwasniewski](https://github.com/okwasniewski)! - `expoSimulators()` installs a local build itself: with no `buildId` or `applicationArchiveUrl`, the target's `app.appPath` is uploaded to each simulator and installed there, before the first test. Remove a fixture that calls `device.installApp()` for that build, since it now uploads the build a second time. A session whose build does not install is stopped. Needs `@e2e-dev/mobile` 0.12.9 or later.
+
+## 0.3.5
+
+### Patch Changes
+
+- [#1965](https://github.com/e2e-inc/e2e/pull/1965) [`60d29cf`](https://github.com/e2e-inc/e2e/commit/60d29cfe4c9d88b00659e0d0e00b8973d61e7391) Thanks [@szymonrybczak](https://github.com/szymonrybczak)! - List the maintainers' `@e2e.com` addresses in `contributors`.
+
+## 0.3.4
+
+### Patch Changes
+
+- [#1672](https://github.com/e2e-inc/e2e/pull/1672) [`3735887`](https://github.com/e2e-inc/e2e/commit/373588756937562aa89c7dd7f7995ac6b16db972) Thanks [@okwasniewski](https://github.com/okwasniewski)! - Move GitHub repository metadata and CLI links to e2e-inc/e2e after the organization rename. Register the MCP server as io.github.e2e-inc/e2e.
+
+## 0.3.3
+
+### Patch Changes
+
+- [#1518](https://github.com/tester-army/e2e/pull/1518) [`1293b78`](https://github.com/tester-army/e2e/commit/1293b7807f17db1901814bc245d658bdd92a2096) Thanks [@kacperkapusciak](https://github.com/kacperkapusciak)! - Errors and logs now name Expo instead of EAS, following Expo's [service names](https://docs.expo.dev/eas-to-expo/): an error from Expo's API starts with `Expo:` instead of `EAS:`, and a queued session logs `still queued at Expo after two minutes`.
+
+- [#1517](https://github.com/tester-army/e2e/pull/1517) [`c59156e`](https://github.com/tester-army/e2e/commit/c59156e458a1e9aa8640a4c0879208b8c674ac78) Thanks [@kacperkapusciak](https://github.com/kacperkapusciak)! - `easSimulators()` is now `expoSimulators()`, matching the service's name, Expo Simulators. `easSimulators()` and `EasSimulatorsOptions` still work as deprecated aliases of `expoSimulators()` and `ExpoSimulatorsOptions`. The provider now logs as `expo-simulators` instead of `eas-simulators`, and its config errors start with `expoSimulators`.
+
+## 0.3.2
+
+### Patch Changes
+
+- [#1190](https://github.com/tester-army/e2e/pull/1190) [`e4d16ec`](https://github.com/tester-army/e2e/commit/e4d16eceebc18911ca04542393c1581dc451208c) Thanks [@okwasniewski](https://github.com/okwasniewski)! - EAS Simulators fails with `EAS: unexpected response to <operation>` when Expo's API answers without the fields a session needs, instead of a `TypeError`, and a daemon address answered as `null` reads as not ready yet. Limrun names the installed agent-device `package.json` when it declares no version or no `agent-device` bin, instead of reporting version `undefined` or not finding the CLI.
+
+- [#897](https://github.com/tester-army/e2e/pull/897) [`2219744`](https://github.com/tester-army/e2e/commit/221974495299e64d52afd8887a5033712b6e159a) Thanks [@rudycelekli](https://github.com/rudycelekli)! - Reject invalid minute limits before starting EAS sessions, preserving zero and valid integer settings.
+
 ## 0.3.1
 
 ### Patch Changes

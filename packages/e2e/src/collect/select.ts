@@ -1,19 +1,24 @@
 /** Option resolution and test-target selection. */
 
-import { ConfigurationError, CollectionError } from '../internal/errors.ts';
-import { resultId } from '../internal/ids.ts';
-import { didYouMean, suggestionNote } from '../internal/suggest.ts';
-import type { ResolvedConfig, ResolvedTarget } from '../config/resolve.ts';
-import { attemptKeep, attemptVideo, type AttemptRecordings, type RecordingKind, type ResolvedRecording } from '../internal/recording-modes.ts';
-import type { Capability, RecordingMode, TestOptions } from '../types.ts';
+import { staticSecretLedger } from '@e2e-dev/core/lib/run/secrecy';
+import { ConfigurationError, CollectionError, sanitizeRecordedText, truncateUtf8 } from '@e2e-dev/core/lib/internal/errors';
+import { resultId } from '@e2e-dev/core/lib/internal/ids';
+import { expectedFailureOption } from '@e2e-dev/core/lib/internal/expected-failure';
+import { didYouMean, suggestionNote } from '@e2e-dev/core/lib/internal/suggest';
+import type { ResolvedConfig, ResolvedTarget } from '@e2e-dev/core/lib/config/resolve';
+import { attemptKeep, attemptVideo, pairRecording, type AttemptRecordings } from '@e2e-dev/core/lib/internal/recording-modes';
+import type { RecordingMode, TestOptions } from '@e2e-dev/core/lib/types';
 import { excludingEntry, type Collection, type CollectedTest, type UncollectedFile } from './collect.ts';
+import { assertFixtureUse } from './fixture-use.ts';
 import { groupChain } from './registry.ts';
+import { isOffTarget, type SkipInfo } from '@e2e-dev/core/lib/run/records';
 
 export interface ResolvedTestOptions {
   readonly timeout: number;
   readonly retries: number;
   readonly platforms: readonly string[] | undefined;
-  readonly requires: readonly Capability[];
+  /** The config's targets the test names (its or a group's `targets` option); undefined runs it on every target. */
+  readonly targets: readonly string[] | undefined;
   readonly session: string | undefined;
   readonly agentContext: string | undefined;
   /**
@@ -24,6 +29,8 @@ export interface ResolvedTestOptions {
    */
   readonly agents: readonly string[];
   readonly skipReason: string | undefined;
+  /** Why the test is expected to fail (its or a group's `fail` option), or undefined when it is not. */
+  readonly expectedFailure: string | undefined;
   readonly serial: boolean;
   /**
    * The test's own `trace`, innermost layer first; undefined leaves it to
@@ -33,21 +40,6 @@ export interface ResolvedTestOptions {
   readonly trace: RecordingMode | undefined;
   /** The test's own `video`, on the same terms as `trace`. */
   readonly video: RecordingMode | undefined;
-}
-
-export interface SkipInfo {
-  readonly cause:
-    | 'explicit'
-    | 'filtered'
-    | 'platform-unavailable'
-    | 'capability-unavailable'
-    | 'setup-failed'
-    | 'serial-predecessor-failed'
-    | 'hook-failed'
-    | 'infrastructure-unavailable'
-    | 'failure-limit';
-  readonly reason: string;
-  readonly relatedId?: string;
 }
 
 export interface TestTargetPair {
@@ -80,6 +72,12 @@ export interface Selection {
   readonly perTarget: readonly TargetSelection[];
 }
 
+/** Why a test filter left a test out: the filter's name and its reason. */
+export interface TestExclusion {
+  readonly filter: string;
+  readonly reason: string;
+}
+
 /** How several `--tag` values combine: a test carries any of them, or every one. */
 export type TagMode = 'any' | 'all';
 
@@ -105,8 +103,14 @@ export interface SelectionFilters {
    * is selected.
    */
   readonly lastFailed?: ReadonlySet<string>;
-  /** The one shard of the selection to run, once every other filter applied (`--shard`). */
+  /** The one shard of the selection to run, cut once every flag applied and before the test filters (`--shard`). */
   readonly shard?: Shard;
+  /**
+   * Tests the `filters` left out, by test id. Only the pairs the shard
+   * would run are left out, and a serial group with a kept member stays
+   * whole.
+   */
+  readonly excluded?: ReadonlyMap<string, TestExclusion>;
   readonly targetIds?: readonly string[];
 }
 
@@ -136,10 +140,11 @@ export function resolveOptions(test: CollectedTest, config: ResolvedConfig): Res
   let timeout = config.timeout;
   let retries = config.retries;
   let platforms: readonly string[] | undefined;
-  let requires: readonly Capability[] = [];
+  let targets: readonly string[] | undefined;
   let session: string | undefined;
   let pin: readonly string[] | undefined;
   let skipReason: string | undefined;
+  let fail: TestOptions['fail'];
   let trace: TestOptions['trace'];
   let video: TestOptions['video'];
   const agentContextParts: string[] = [];
@@ -150,13 +155,16 @@ export function resolveOptions(test: CollectedTest, config: ResolvedConfig): Res
     if (layer.trace !== undefined) trace = layer.trace;
     if (layer.video !== undefined) video = layer.video;
     if (layer.platforms !== undefined) platforms = layer.platforms;
-    if (layer.requires !== undefined) requires = layer.requires;
+    if (layer.targets !== undefined) targets = layer.targets;
     if (layer.session !== undefined) session = layer.session;
     if (layer.agent !== undefined) pin = typeof layer.agent === 'string' ? [layer.agent] : layer.agent;
     if (layer.agentContext !== undefined) agentContextParts.push(layer.agentContext);
     if (layer.skip !== undefined && layer.skip !== false) {
       skipReason = typeof layer.skip === 'string' ? layer.skip : 'skipped';
     }
+    // A mark without a reason (`true` or a blank string) keeps an outer layer's reason.
+    if (typeof layer.fail === 'string' && layer.fail.trim() !== '') fail = layer.fail;
+    else if (expectedFailureOption(layer.fail) !== undefined && fail === undefined) fail = true;
   }
 
   // Retries and recordings belong to the serial unit: one retry loop and one
@@ -186,30 +194,30 @@ export function resolveOptions(test: CollectedTest, config: ResolvedConfig): Res
     );
   }
 
+  // Checked against every target the config declares, not the ones `--target`
+  // kept: a test scoped to a target this run left out is valid, and unselected.
+  const targetNames = config.targets.map((target) => target.name);
+  for (const name of targets ?? []) {
+    if (targetNames.includes(name)) continue;
+    throw new CollectionError(
+      `test "${test.titlePath.join(' > ')}" in ${test.file} names target "${name}", which targets does not define; configured: ${targetNames.join(', ')}${didYouMean(name, targetNames)}`,
+    );
+  }
+
   return {
     timeout,
     retries,
     platforms,
-    requires,
+    targets,
     session,
     agents: effectiveAgents(test, pin, config.agentNames),
     agentContext: agentContextParts.length === 0 ? undefined : agentContextParts.join('\n'),
-    skipReason,
+    skipReason: skipReason === undefined ? undefined : truncateUtf8(sanitizeRecordedText(staticSecretLedger(config.allSecrets).redact(skipReason)), 8192),
+    expectedFailure: expectedFailureOption(fail),
     serial: serialRoot !== undefined,
     trace,
     video,
   };
-}
-
-/**
- * Which attempts of a pair record `kind`, and where the mode came from: the
- * test's own, else its target's (which the flag and the config already
- * decided). One resolver for both recordings, so `trace` and `video` can
- * never disagree about precedence.
- */
-export function pairRecording(pair: Pick<TestTargetPair, 'options' | 'target'>, kind: RecordingKind): ResolvedRecording {
-  const own = pair.options[kind];
-  return own === undefined ? pair.target[kind] : { mode: own, source: 'test' };
 }
 
 /** What an attempt of a pair at `attemptIndex` captures: one keep decision for the trace and the video alike. */
@@ -318,20 +326,21 @@ export function selectTargets(
 
 /**
  * Expands the collection into test-target pairs and applies focus, tag,
- * platform, capability, session, and serial-closure rules.
+ * platform, target, session, and serial-closure rules, then checks the
+ * fixtures each pair that runs names against its target.
  */
 export function select(
   collection: Collection,
   config: ResolvedConfig,
   filters: SelectionFilters = {},
-  flags: { passWithNoTests?: boolean } = {},
+  flags: { passWithNoTests?: boolean; noTestsHint?: string } = {},
 ): Selection {
   const tagMode = filters.tagMode ?? 'any';
   const targets = selectTargets(config.targets, filters.targetIds);
 
   // Focus is decided among the tests positionals selected: a `.only` left in
   // a file the run did not name neither runs nor silences the named files.
-  const focused = collection.tests.filter((test) => test.mode === 'only' && test.selected);
+  const focused = collection.tests.filter((test) => test.focused && test.selected);
   if (focused.length > 0 && config.ci) {
     throw new ConfigurationError(
       'ONLY_IN_CI',
@@ -366,7 +375,14 @@ export function select(
 
   const withClosure = applySerialClosure(pairs);
   const withShard = filters.shard === undefined ? withClosure : applyShard(withClosure, filters.shard);
-  const withSessions = applySessionSelection(withShard, sessionProducers, collection.uncollected);
+  // The test filters judged the pairs this shard runs, serial groups already
+  // whole, so what they left out is taken from those, and a group with a
+  // kept member comes back whole. The shard is cut before they decide, so
+  // shard machines agree on the cut whatever a filter answers.
+  const withExclusions =
+    filters.excluded === undefined ? withShard : applySerialClosure(applyExclusions(withShard, filters.excluded));
+  const withSessions = applySessionSelection(withExclusions, sessionProducers, collection.uncollected);
+  assertFixtureUse(withSessions, collection, config.projectRoot);
 
   const runnableOrdinary = withSessions.filter(
     (pair) => pair.disposition === 'run' && pair.test.kind === 'test',
@@ -374,7 +390,7 @@ export function select(
   if (runnableOrdinary.length === 0 && flags.passWithNoTests !== true) {
     throw new ConfigurationError(
       'NO_TESTS',
-      `${describeNoTests(collection, config, filters, withSessions)}; pass --pass-with-no-tests to allow this`,
+      `${describeNoTests(collection, config, filters, withSessions)}; ${flags.noTestsHint ?? 'pass --pass-with-no-tests to allow this'}`,
     );
   }
 
@@ -444,10 +460,14 @@ function describeNoTests(
   if (discovered.length === 0) {
     const globs = config.tests.map((glob) => `"${glob}"`).join(', ');
     const where = `no test file matched ${globs} under ${config.projectRoot}`;
+    const javascript = ['.e2e.js', '.e2e.mjs'].find((suffix) => nearMisses.length > 0 && nearMisses.every((file) => file.endsWith(suffix)));
+    if (javascript !== undefined) {
+      return `${where}; found ${nameFiles(nearMisses)}, which the pattern does not match: set tests in the config to a glob such as "tests/**/*${javascript}"`;
+    }
     if (nearMisses.length > 0) {
       return `${where}; found ${nameFiles(nearMisses)}, which the pattern does not match: rename to *.e2e.ts, or set tests in the config to a glob that matches`;
     }
-    return `${where}; create tests/example.e2e.ts (e2e init writes one), or set tests in the config`;
+    return `${where}; create a test file such as tests/example.e2e.ts, or set tests in the config`;
   }
   if (!files.some((file) => file.selected) && unmatchedPositionals.length > 0) {
     // A positional may be a whole path or just a file name, so a near miss is looked for as either.
@@ -496,13 +516,19 @@ function describeNoTests(
     }
     switch (pair.skip?.cause) {
       case 'explicit':
-        count('skipped with test.skip', pair.test);
+        count('skipped explicitly', pair.test);
+        break;
+      case 'fixme':
+        count('marked fixme', pair.test);
+        break;
+      case 'todo':
+        count('marked todo', pair.test);
         break;
       case 'platform-unavailable':
         count(`declare platforms other than ${pair.target.platform}`, pair.test);
         break;
-      case 'capability-unavailable':
-        count('require capabilities the engine lacks', pair.test);
+      case 'target-unavailable':
+        count(`declare targets other than ${pair.target.name}`, pair.test);
         break;
       case 'filtered':
         count(filterNames.get(pair.skip.reason) ?? pair.skip.reason, pair.test);
@@ -521,7 +547,7 @@ function describeNoTests(
  */
 function describeShard(shard: Shard, pairs: readonly TestTargetPair[]): string {
   // Told after the cut, so the items are the running pairs and the ones the shard itself left out.
-  const items = shardItems(pairs, (pair) => pair.disposition === 'run' || pair.skip?.reason === FILTERED_REASON.shard).length;
+  const items = shardItems(pairs, (pair) => pair.disposition === 'run' || (pair.skip?.cause === 'filtered' && pair.skip.otherShard === true)).length;
   return `fall outside shard ${shard.index}/${shard.total} (${items} ${items === 1 ? 'test' : 'tests'} split across ${shard.total} shards)`;
 }
 
@@ -607,6 +633,11 @@ function withSetupConsumers(
   return widened;
 }
 
+/** Why a `platforms` or `targets` list keeps a test off a target, inside the report's limit on a skip reason. */
+function offTargetReason(option: 'platforms' | 'targets', names: readonly string[]): string {
+  return truncateUtf8(`test declares ${option} [${names.join(', ')}]`, 8192);
+}
+
 function classifyPair(
   test: CollectedTest,
   target: ResolvedTarget,
@@ -630,7 +661,7 @@ function classifyPair(
         skip: { cause: 'filtered', reason: selectedFiles.has(test.file) ? FILTERED_REASON.line : FILTERED_REASON.file },
       };
     }
-    if (focused.length > 0 && test.mode !== 'only') {
+    if (focused.length > 0 && !test.focused) {
       return {
         ...base,
         disposition: 'filtered',
@@ -681,25 +712,18 @@ function classifyPair(
       disposition: 'filtered',
       skip: {
         cause: 'platform-unavailable',
-        reason: `test declares platforms [${options.platforms.join(', ')}]`,
+        reason: offTargetReason('platforms', options.platforms),
       },
     };
   }
 
-  // Targets are graded from the engine's declared capability set (harness
-  // tiers plus one name per contributed fixture) and the kind of app the
-  // target declares. Selection runs at config load, before any engine boots,
-  // which is why the manifest is synchronous.
-  const capabilities = target.engine?.capabilities;
-  const kinds = appKinds(target);
-  const missing = options.requires.filter((capability) => capabilities?.has(capability) !== true && !kinds.includes(capability));
-  if (missing.length > 0) {
+  if (options.targets !== undefined && !options.targets.includes(target.name)) {
     return {
       ...base,
-      disposition: 'skip',
+      disposition: 'filtered',
       skip: {
-        cause: 'capability-unavailable',
-        reason: `engine lacks required capabilities: ${missing.join(', ')}`,
+        cause: 'target-unavailable',
+        reason: offTargetReason('targets', options.targets),
       },
     };
   }
@@ -708,7 +732,7 @@ function classifyPair(
     return {
       ...base,
       disposition: 'skip',
-      skip: { cause: 'explicit', reason: options.skipReason },
+      skip: { cause: test.mode === 'fixme' || test.mode === 'todo' ? test.mode : 'explicit', reason: options.skipReason },
     };
   }
 
@@ -717,6 +741,19 @@ function classifyPair(
   }
 
   return { ...base, disposition: 'run', skip: undefined };
+}
+
+/**
+ * Every pair the selection would run of a test the `filters` left out,
+ * reported as left out by the filter that named it. Skipped and
+ * filtered pairs keep their own reason: a filter only takes away what runs.
+ */
+function applyExclusions(pairs: readonly TestTargetPair[], excluded: ReadonlyMap<string, TestExclusion>): TestTargetPair[] {
+  return pairs.map((pair) => {
+    const left = pair.disposition === 'run' && pair.test.kind === 'test' ? excluded.get(pair.test.id) : undefined;
+    if (left === undefined) return pair;
+    return { ...pair, disposition: 'filtered' as const, skip: { cause: 'filtered' as const, reason: left.reason, filter: left.filter } };
+  });
 }
 
 function applySerialClosure(pairs: readonly TestTargetPair[]): TestTargetPair[] {
@@ -769,9 +806,15 @@ function shardItem(pair: TestTargetPair): string {
  * Keeps the shard's contiguous slice of the items and leaves the rest
  * unselected. Contiguous rather than dealt round-robin so a shard's tests
  * come from as few files as possible; the slices differ in size by at most
- * one item, the first shards taking the remainder. Applied after every other
- * filter and the serial closure, before the setup tests are chosen, so each
- * shard brings only the setups it needs.
+ * one item, the first shards taking the remainder. Applied after every flag
+ * and the serial closure, before the test filters' exclusions and before the
+ * setup tests are chosen, so the cut never depends on what a filter answers
+ * and each shard brings only the setups it needs. A skipped test is not an
+ * item: the shard holding the item before it in report order reports it, the
+ * first shard when none comes before, so the shards together report it once.
+ * Every row the cut gives another shard carries `otherShard`, so a reader
+ * knows without parsing the reason. The cut is this run's: with
+ * `--last-failed`, it slices the tests the last run did not pass.
  */
 function applyShard(pairs: readonly TestTargetPair[], shard: Shard): TestTargetPair[] {
   const items = shardItems(pairs);
@@ -780,9 +823,17 @@ function applyShard(pairs: readonly TestTargetPair[], shard: Shard): TestTargetP
   const from = (shard.index - 1) * size + Math.min(shard.index - 1, remainder);
   const to = from + size + (shard.index - 1 < remainder ? 1 : 0);
   const kept = new Set(items.slice(from, to));
+  let previousKept = shard.index === 1;
   return pairs.map((pair) => {
-    if (pair.disposition !== 'run' || pair.test.kind !== 'test' || kept.has(shardItem(pair))) return pair;
-    return { ...pair, disposition: 'filtered' as const, skip: { cause: 'filtered' as const, reason: FILTERED_REASON.shard } };
+    if (pair.test.kind !== 'test') return pair;
+    if (pair.disposition === 'filtered') return pair;
+    if (pair.disposition === 'skip') {
+      if (previousKept) return pair;
+      return { ...pair, disposition: 'filtered' as const, ...(pair.skip === undefined ? {} : { skip: { ...pair.skip, otherShard: true as const } }) };
+    }
+    previousKept = kept.has(shardItem(pair));
+    if (previousKept) return pair;
+    return { ...pair, disposition: 'filtered' as const, skip: { cause: 'filtered' as const, reason: FILTERED_REASON.shard, otherShard: true as const } };
   });
 }
 
@@ -821,10 +872,10 @@ function applySessionSelection(
     const key = `${pair.target.name}::${pair.test.id}`;
     const sessions = neededSetups.get(key);
     if (sessions === undefined) return pair;
-    // A producer the target cannot run - skipped for a missing capability or
-    // filtered out by its own platform list - cannot be promoted; a consumer
-    // that needs it is a configuration error, not a silent run elsewhere.
-    if (pair.disposition === 'skip' || pair.skip?.cause === 'platform-unavailable') {
+    // A producer its own platform or target list filters out of the target
+    // cannot be promoted; a consumer that needs it is a configuration error,
+    // not a silent run elsewhere.
+    if (isOffTarget(pair.skip?.cause)) {
       throw new CollectionError(
         `setup test ${pair.test.id} is required by a session consumer but cannot run on target "${pair.target.name}": ${pair.skip?.reason ?? ''}`,
       );
@@ -832,21 +883,11 @@ function applySessionSelection(
     // Saving and restoring a session ride the engine's state capability;
     // refused here, before the setup runs its login only to fail at save.
     const engine = pair.target.engine;
-    if (engine !== undefined && !engine.capabilities.has('state')) {
+    if (!engine.capabilities.has('state')) {
       throw new CollectionError(
         `setup test ${pair.test.id} saves session ${[...sessions].map((name) => `"${name}"`).join(', ')} for a selected test, but target "${pair.target.name}" cannot save or restore a session: engine ${engine.name}, as configured, has no state capability`,
       );
     }
     return { ...pair, disposition: 'run' as const, skip: undefined };
   });
-}
-
-/**
- * The kinds of app a target declares, which `requires` filters on beside
- * the engine's capabilities: `browser` for an app at a URL, `native-app` for
- * an installed app or a build a device launches.
- */
-function appKinds(target: ResolvedTarget): readonly string[] {
-  const { base, bundleId, appPath } = target.app;
-  return [...(base === undefined ? [] : ['browser']), ...(bundleId === undefined && appPath === undefined ? [] : ['native-app'])];
 }

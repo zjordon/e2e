@@ -1,0 +1,206 @@
+---
+title: 调试运行
+description: "通过追踪记录页面、失败时的截图与应用日志、有头模式重跑、单步调试测试以及查看智能体的模型调用，调试失败的端到端测试。"
+"og:image": "https://e2e.com/docs/images/og/debugging.png?v=38a51086e1"
+"twitter:image": "https://e2e.com/docs/images/og/debugging.png?v=38a51086e1"
+keywords: [trace, failure, report, artifacts]
+---
+
+失败的测试会打印错误信息和追踪记录页面的路径。按顺序执行以下步骤，停在能够解释失败原因的那一步即可。
+
+## 阅读失败信息
+
+`list` 报告器的 `Failed Tests` 部分会显示错误、失败行、失败定位器的近似匹配项、应用日志以及追踪记录页面：
+
+```text
+ FAIL  |web| tests/todos.e2e.ts > shows the remaining count
+LOCATOR_NOT_FOUND: locator did not become visible: getByRole("heading", name: "Todos")
+ ❯ tests/todos.e2e.ts:31:3
+ ❯ at http://127.0.0.1:4271/nope
+ ❯ app 2 errors, 2 warnings logged
+   × console error: Error occurred prerendering page "/todos"
+   × network error: GET /api/todos 500 Internal Server Error
+ ❯ trace .e2e/results/todos-shows-the-remaining-count-796fac5f12ab34cd/trace.md
+```
+
+错误码指明了原因，[常见错误](/reference/errors#common-errors)列出了每个错误码的常见成因和修复方式。[退出码](/reference/errors#exit-codes)说明了失败类型以及重试是否有帮助。
+
+要获取整个运行的摘要，请添加 [`markdown`](/reference/reporters#markdown) 报告器，它会写入 `.e2e/summary.md`。脚本可以从 [`report.json`](/reference/reporters#report-json) 读取相同的信息。
+
+<a id="traces" />
+
+## 打开追踪记录页面
+
+默认情况下，每个失败、超时、中断或不稳定的测试都会在 `.e2e/results/` 下各自的目录中生成追踪记录页面 `trace.md`。在编辑器的 Markdown 预览中打开它，以便使用其中的链接。页面会列出每个步骤及其执行内容，随后是应用日志、智能体的最后几轮交互以及失败时的屏幕。
+
+<Accordion title="追踪记录页面示例">
+
+````markdown
+# ✗ todos › shows the remaining count
+
+`tests/todos.e2e.ts` · failed · 2.2s
+
+**ASSERTION_FAILED**
+
+```text
+expect.toHaveText failed
+locator: getByRole("status", name: "Remaining")
+expected: text "1 remaining"
+observed: text "0 remaining" (match count 1)
+```
+
+Ran on: browser `chromium 141.0.7390.37` · user agent `Mozilla/5.0 (Macintosh; …) HeadlessChrome/141.0.7390.37 Safari/537.36`
+
+Look at: `tests/todos.e2e.ts:15`
+
+## Steps
+
+1. ✓ `app.open` `/todos` (37ms in beforeEach) — `tests/todos.e2e.ts:4`
+2. ✓ `agent.act` "Add a todo named Milk." (429ms, 2 model calls) — `tests/todos.e2e.ts:12`
+   - cache: no replay: nothing recorded for this step yet; recording saved (`.e2e/cache/1227d5a6….json`)
+   - type "Milk" into textbox "New todo" (17ms)
+   - press "Enter" on the focused field (5ms)
+   - ✗ network error: `POST /api/todos 500 Internal Server Error`
+   - screen: 6 changes since step 1 at `/todos`, 38 nodes
+     - `added listitem "Milk Delete Milk" testid="todo"`
+     - `added checkbox "Milk"`
+     - `changed status "Remaining" text="1 remaining" (was: status "Remaining" text="0 remaining")`
+     - 3 more
+3. ✓ `locator.check` `getByLabel("Milk")` (13ms) — `tests/todos.e2e.ts:14`
+   - check checkbox "Milk" (13ms)
+   - screen: 3 changes since step 2 at `/todos`, 38 nodes
+     - `added checkbox "Milk" [checked]`
+     - `changed status "Remaining" text="0 remaining" (was: status "Remaining" text="1 remaining")`
+     - `removed checkbox "Milk"`
+4. ✗ `expect.toHaveText` `getByRole("status", name: "Remaining")` (1.6s) — **ASSERTION_FAILED** — `tests/todos.e2e.ts:15`
+   - expect gave up after 16 reads in 1.6s: text "0 remaining" (1 match) x16
+
+## App log
+
+What the app logged, oldest first, with the step it happened in.
+
+- step 2 · ✗ network error: `POST /api/todos 500 Internal Server Error`
+
+## Screen at failure
+`http://127.0.0.1:4271/todos` · viewport 1280x720 · 38 nodes
+
+![screenshot at failure](attempt-1/screenshots/001-failure.png)
+
+```text
+#n29 textbox "New todo"
+#n30 button "Add"
+ #n35 listitem "Milk Delete Milk" testid="todo"
+  #n36 checkbox "Milk" [checked]
+#n40 status "Remaining" text="0 remaining"
+```
+````
+
+</Accordion>
+
+`--trace` 会为运行中的每个测试保留追踪记录页面，包括通过的测试。各模式详见 [`trace`](/reference/config#trace)，各部分内容详见[追踪记录页面包含什么](/reference/config#what-a-trace-page-holds)。
+
+## 查看屏幕与应用日志
+
+**Screen at failure** 部分包含测试看到的截图和语义树。将它们与失败的定位器或预期结果进行对比。
+
+**App log** 部分包含应用的控制台输出、未捕获的异常和失败的请求，每条都标明了所属步骤。当断言全程读到的都是同一个错误值时，请查看这里：失败的请求往往能直接解释原因。如果断言读到的值在不断变化，则说明存在与应用状态的竞态条件。
+
+<a id="artifacts" /><a id="console-output" />
+
+截图、视频和下载文件都保存在该测试的目录中。[运行会捕获什么](/reference/config#what-a-run-captures)列出了全部文件。测试中的 `console.log` 会在运行期间打印在[标有测试名称的标题下](/reference/reporters#console-output)。
+
+## 现场观察运行过程
+
+使用可见浏览器重新运行测试。添加 `--video` 可录制运行过程。
+
+<CodeGroup>
+```bash npm
+npx e2e run tests/todos.e2e.ts --headed
+```
+
+```bash pnpm
+pnpm exec e2e run tests/todos.e2e.ts --headed
+```
+
+```bash bun
+bunx e2e run tests/todos.e2e.ts --headed
+```
+</CodeGroup>
+
+每份录像都会保存到对应尝试的目录中，失败摘要会打印其路径。在 CI 中，可以在配置里设置 `video: 'on-first-retry'`。首次就通过的测试不会录制视频，而不稳定测试则会保留其重试过程的录像。
+
+[录制](/reference/config#recording)说明了所有模式、优先级规则，以及在不支持录制的引擎上的行为。
+
+## 单步执行测试
+
+`--step` 会先执行第一个步骤，然后暂停每个后续步骤，直到你按下按键。加上 `--headed` 可在步骤之间观察浏览器画面。
+
+<CodeGroup>
+```bash npm
+npx e2e run tests/checkout.e2e.ts --step --headed
+```
+
+```bash pnpm
+pnpm exec e2e run tests/checkout.e2e.ts --step --headed
+```
+
+```bash bun
+bunx e2e run tests/checkout.e2e.ts --step --headed
+```
+</CodeGroup>
+
+在提示符处，按 Enter 执行当前暂停的步骤，按 `s` 查看屏幕，按 `l` 查看应用日志，按 `q` 停止运行。暂停的时间不计入步骤、测试或运行的超时时间。[单步模式](/reference/cli#step-mode)列出了所有按键以及哪些操作不会暂停。
+
+<a id="step-through-a-test-without-a-terminal" />
+
+在没有终端的环境中（例如编码智能体的 shell），`--step` 会在后台运行测试，并在第一个暂停步骤处返回其屏幕内容。运行 `e2e run --step next` 执行下一个步骤，运行 `--step rest` 执行剩余步骤，或运行 `--step stop` 结束运行。参阅[单步命令](/reference/cli#step-commands)。
+
+## 暂停测试
+
+使用 [`screen.pause()`](/reference/screen#screen-pause) 可以在指定代码行暂停测试并保持应用打开，直到你恢复执行。每次执行到该行时都会暂停，例如循环的每一轮。
+
+```ts title="tests/checkout.e2e.ts"
+import { test } from '@e2e-dev/web';
+
+test('pays with a card', async ({ app, screen }) => {
+  await app.open('/checkout');
+  await screen.pause();
+});
+```
+
+使用 `--headed` 运行测试，以便在暂停时观察浏览器。与 `--step` 提示符一样，按 Enter 恢复运行，按 `s` 和 `l` 查看屏幕和应用日志。没有终端时，可在同一目录的另一个 shell 中运行 `e2e run --step next` 来恢复。在 CI 中，`screen.pause()` 会立即使测试失败，因此提交前请将其移除。
+
+<a id="agent-steps" />
+
+## 查看发送给模型的内容
+
+实时重新运行 `agent.act` 或 `agent.assert` 步骤，并记录智能体的执行过程：
+
+<CodeGroup>
+```bash npm
+npx e2e run tests/todos.e2e.ts --no-cache --debug --ai-trace
+```
+
+```bash pnpm
+pnpm exec e2e run tests/todos.e2e.ts --no-cache --debug --ai-trace
+```
+
+```bash bun
+bunx e2e run tests/todos.e2e.ts --no-cache --debug --ai-trace
+```
+</CodeGroup>
+
+`--debug` 会打印一张表格，每行对应一个智能体步骤：耗时、模型调用次数、token 用量、提示词缓存占比，以及提供方上报的费用。参阅[调试输出](/reference/cli#debug-output)。
+
+`--ai-trace` 会将每次模型调用写入 `.e2e/ai-trace.json`。按照[输出](/reference/cli#output)中的方式使用 unbox-ai 阅读它，以查看提示词和工具调用。回放的步骤不会调用模型，也不会产生 AI 追踪记录，因此 `--no-cache` 可以追踪整个流程并排除过期的[录制记录](/cache)。[智能体步骤](/agent-steps)解释了模型能看到什么以及可以执行哪些操作。
+
+## 下一步
+
+<CardGroup cols={2}>
+  <Card title="CLI 参考" icon="terminal" href="/reference/cli#e2e-run">
+    `e2e run` 的所有标志。
+  </Card>
+  <Card title="错误" icon="triangle-exclamation" href="/reference/errors">
+    所有错误码，以及常见原因和修复方法。
+  </Card>
+</CardGroup>

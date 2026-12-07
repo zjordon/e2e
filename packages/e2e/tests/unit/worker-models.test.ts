@@ -1,7 +1,9 @@
 import { describe, expect, it } from 'vitest';
-import type { SdkLanguageModel } from '../../src/agent/ai-sdk.ts';
-import { resolveConfig } from '../../src/config/resolve.ts';
-import { WorkerModels } from '../../src/run/worker-models.ts';
+import type { SdkLanguageModel } from '@e2e-dev/core/lib/agent/ai-sdk';
+import { AgentError } from '@e2e-dev/core/lib/agent/error';
+import { resolveConfig } from '../../src/config/resolve-run.ts';
+import { WorkerModels } from '@e2e-dev/core/lib/run/worker-models';
+import { stubEngine } from '../helpers/fake-engine.ts';
 
 const ENV = { APP_URL: 'http://localhost:3000' } as NodeJS.ProcessEnv;
 
@@ -17,7 +19,7 @@ function model(modelId: string): SdkLanguageModel {
 }
 
 function agents(raw: NonNullable<Parameters<typeof resolveConfig>[0]['agents']>) {
-  return resolveConfig({ targets: [{ name: 'web', platform: 'web' }], agents: raw }, { projectRoot: '/tmp/e2e-worker-models', env: ENV }).agents;
+  return resolveConfig({ targets: [{ name: 'web', engine: stubEngine('web') }], agents: raw }, { projectRoot: '/tmp/e2e-worker-models', env: ENV }).agents;
 }
 
 describe('WorkerModels', () => {
@@ -56,5 +58,17 @@ describe('WorkerModels', () => {
     expect(() => models.preflight(resolved.get('modelless')!, 'modelless')).toThrow();
     expect(() => models.preflight(resolved.get('default')!, 'default')).toThrow();
     expect(failures).toEqual(['MODEL_UNAVAILABLE']);
+  });
+
+  it('reports a model the provider refused once, and every later preflight rethrows it', () => {
+    const failures: string[] = [];
+    const models = new WorkerModels((error) => failures.push(error.message));
+    const resolved = agents({ default: { model: model('github-copilot/claude-haiku-4.5') } });
+    models.preflight(resolved.get('default')!, 'default');
+    models.unservedModel(new AgentError('MODEL_UNAVAILABLE', 'GitHub Copilot does not serve claude-haiku-4.5 to this account'));
+    // A second worker-local report changes nothing: the run already has the failure.
+    models.unservedModel(new AgentError('MODEL_UNAVAILABLE', 'again'));
+    expect(failures).toEqual(['GitHub Copilot does not serve claude-haiku-4.5 to this account']);
+    expect(() => models.preflight(resolved.get('default')!, 'default')).toThrow('GitHub Copilot does not serve claude-haiku-4.5 to this account');
   });
 });

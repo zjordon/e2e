@@ -1,6 +1,6 @@
 {
   "schemaVersion": "trace-1",
-  "createdAt": "2026-10-09T07:20:08.210Z",
+  "createdAt": "2026-12-04T08:33:56.089Z",
   "payload": {
     "actions": [
       {
@@ -14,12 +14,36 @@
         }
       },
       {
-        "name": "tool",
-        "summary": "tool swipe"
-      },
-      {
-        "name": "tool",
-        "summary": "tool swipe"
+        "name": "swipeAt",
+        "summary": "swipe from the point (205, 531) on text \"Swipe me left\" (2 of 2) to the point (25, 531) on application \"e2e Benchmark\"",
+        "from": {
+          "point": {
+            "x": 205,
+            "y": 531
+          },
+          "within": {
+            "target": {
+              "role": "text",
+              "name": "Swipe me left",
+              "position": {
+                "index": 1,
+                "of": 2
+              }
+            },
+            "fx": 0.539,
+            "fy": 0.6207
+          }
+        },
+        "to": {
+          "point": {
+            "x": 25,
+            "y": 531
+          }
+        },
+        "viewport": {
+          "width": 402,
+          "height": 874
+        }
       },
       {
         "name": "doubleTap",
@@ -44,14 +68,14 @@
       "callIndex": 0,
       "agent": "default"
     },
-    "summary": "Continued from the recorded long-press state, swiped the card left, then double-tapped the last target. The screen now confirms “All gestures completed.”",
-    "startPath": "dev.e2e.benchmark / Benchmark Examples",
-    "endPath": "dev.e2e.benchmark / Benchmark Examples",
+    "recordedBy": {
+      "provider": "gateway",
+      "model": "openai/gpt-6-luna-fast"
+    },
+    "summary": "Long-pressed the first target, swiped the card left, and double-tapped the last target. The screen confirms “All gestures completed.”",
+    "startPath": "dev.e2e.benchmark / Gestures",
+    "endPath": "dev.e2e.benchmark / Gestures",
     "endAnchors": [
-      {
-        "role": "other",
-        "name": "All gestures completed"
-      },
       {
         "role": "text",
         "name": "All gestures completed",
@@ -60,20 +84,16 @@
     ],
     "goneAnchors": [
       {
-        "role": "text",
-        "name": "Step 1 of 3"
-      },
-      {
         "role": "other",
         "name": "Hold me",
         "testId": "long-press-target"
       },
       {
-        "role": "other",
+        "role": "text",
         "name": "Step 1 of 3"
       }
     ],
-    "endWaitMs": 13624,
+    "endWaitMs": 12430,
     "keyedBy": {
       "cacheSchema": "trace-1",
       "policyVersion": "conservative/6",

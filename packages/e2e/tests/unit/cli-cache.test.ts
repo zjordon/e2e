@@ -5,9 +5,9 @@ import os from 'node:os';
 import path from 'node:path';
 import { stripVTControlCharacters } from 'node:util';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { FileCacheStore, MAX_CACHE_WIRE_BYTES } from '../../src/cache/store.ts';
+import { FileCacheStore, MAX_CACHE_WIRE_BYTES } from '@e2e-dev/core/lib/cache/store';
 import { main } from '../../src/cli/index.ts';
-import type { ActionTrace, TraceProvenance } from '../../src/cache/trace.ts';
+import type { ActionTrace, TraceProvenance } from '@e2e-dev/core/lib/cache/trace';
 
 let root: string;
 let stdoutSpy: ReturnType<typeof vi.spyOn>;
@@ -23,10 +23,13 @@ function writeConfig(body: string): void {
   writeFileSync(path.join(root, 'e2e.config.ts'), body, 'utf8');
 }
 
+/** The config line that declares `engine`, the one web target's engine. */
+const ENGINE = `import { defineEngine } from ${JSON.stringify(import.meta.resolve('@e2e-dev/core/engine'))};\nconst engine = defineEngine({ name: 'stub', version: '1.0.0', spiVersion: 1, platform: 'web' });\n`;
+
 /** The default config of these tests: one target, cache in `store/`. */
 function writeDefaultConfig(): void {
   writeConfig(
-    `export default { targets: [{ name: 'web', platform: 'web' }], cache: { dir: ${JSON.stringify(CACHE_DIR)} } };\n`,
+    `${ENGINE}export default { targets: [{ name: 'web', engine }], cache: { dir: ${JSON.stringify(CACHE_DIR)} } };\n`,
   );
 }
 
@@ -149,6 +152,19 @@ describe('e2e cache stats', () => {
     expect(output).toContain('entries    2');
     expect(output).toMatch(/size {7}\d+(\.\d)? (B|KiB)/);
   });
+
+  it('reads the directory --cache-dir or E2E_CACHE_DIR names over cache.dir', async () => {
+    await invoke('cache', 'stats', '--cache-dir', 'from-flag');
+    expect(written(stdoutSpy)).toContain(`directory  ${path.join(root, 'from-flag')}`);
+    stdoutSpy.mockClear();
+    vi.stubEnv('E2E_CACHE_DIR', 'from-env');
+    try {
+      await invoke('cache', 'stats');
+    } finally {
+      vi.unstubAllEnvs();
+    }
+    expect(written(stdoutSpy)).toContain(`directory  ${path.join(root, 'from-env')}`);
+  });
 });
 
 describe('e2e cache clear', () => {
@@ -192,8 +208,9 @@ describe('e2e cache configuration', () => {
   it('refuses a custom store it cannot enumerate', async () => {
     writeConfig(
       [
+        ENGINE,
         "const store = { writable: false, read: async () => ({ status: 'miss' }), write: async () => undefined };",
-        "export default { targets: [{ name: 'web', platform: 'web' }], cache: { store } };",
+        "export default { targets: [{ name: 'web', engine }], cache: { store } };",
         '',
       ].join('\n'),
     );

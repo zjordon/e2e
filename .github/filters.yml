@@ -10,7 +10,11 @@
 # built from `src/` only. Every list includes this file and its workflow, so a
 # change to the gate runs what it gates.
 runner: &runner
+  - '.github/actions/workspace-install/**'
+  - '.github/actions/node/**'
+  - '.github/scripts/agent-device.cjs'
   - 'packages/e2e/**'
+  - 'packages/core/**'
   - '!packages/*/tests/**'
   - '!**/*.md'
   - 'package.json'
@@ -26,10 +30,13 @@ web:
   - 'packages/github/**'
   - 'apps/web-benchmark/**'
   - '.github/workflows/benchmark.yml'
+  - '.github/actions/chromium/**'
 
 mobile:
   - *runner
+  - '.github/scripts/prepare-android-emulator.mjs'
   - 'packages/mobile/**'
+  - 'packages/limrun/**'
   - 'packages/github/**'
   - 'apps/mobile-benchmark/**'
   - '.github/workflows/mobile.yml'
@@ -38,8 +45,23 @@ mobile:
 docs:
   - 'docs/**'
   - 'skills/e2e/**'
+  # The docs check and the modules it imports: the `docs-*.ts` helpers (the
+  # example list, the page walker, the languages, the prose reader), and
+  # `public-packages.ts`, where `docs-examples.ts` takes the repository root.
   - 'scripts/check-docs-*.ts'
+  - 'scripts/docs-*.ts'
+  - 'scripts/public-packages.ts'
+  # The versions a page may name (`check-docs-versions.ts`): the released
+  # ones in each changelog and manifest, and the next one the pending
+  # changesets make, so a changeset that moves the next release checks the
+  # pages naming it.
+  - '.changeset/**'
+  - 'packages/*/CHANGELOG.md'
+  - 'packages/*/npm/*/CHANGELOG.md'
+  - 'packages/*/package.json'
+  - 'packages/*/npm/*/package.json'
   - 'package.json'
   - 'pnpm-lock.yaml'
+  - '.github/actions/node/**'
   - '.github/filters.yml'
   - '.github/workflows/docs.yml'

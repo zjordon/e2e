@@ -6,11 +6,12 @@
  * an entry may hold is checked against the report and the entry files.
  */
 
+import { createHash } from 'node:crypto';
 import { readFileSync, statSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { stripVTControlCharacters } from 'node:util';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
-import type { TraceEntry } from '../../src/cache/trace.ts';
+import type { TraceEntry } from '@e2e-dev/core/lib/cache/trace';
 import { main } from '../../src/cli/index.ts';
 import type { E2EConfig } from '../../src/index.ts';
 import { loopCalls } from '../helpers/fake-loop-model.ts';
@@ -282,6 +283,8 @@ describe('trace cache: --strict-cache fails a step whose key changed under its r
     const { file, entry } = entries[0]!;
     const recordedFor = entry.payload.recordedFor!;
     expect(recordedFor).toMatchObject({ paramsDigest: expect.stringMatching(/^[a-f0-9]{64}$/u), callIndex: 0, agent: 'default' });
+    // The test's title reaches the prompt, not the context, so the key's context digest stays empty.
+    expect(entry.payload.keyedBy?.agentContextDigest).toBe(createHash('sha256').update('').digest('hex'));
     // An entry from before the occurrence fields: a read-write replay completes it.
     const { testId, targetId, instructionDigest } = recordedFor;
     writeFileSync(file, JSON.stringify({ ...entry, payload: { ...entry.payload, recordedFor: { testId, targetId, instructionDigest } } }), 'utf8');
@@ -327,7 +330,7 @@ describe('trace cache: --strict-cache fails a step whose key changed under its r
 async function cacheCli(project: FixtureProject, command: 'ls' | 'stats'): Promise<string> {
   writeFileSync(
     path.join(project.dir, 'e2e.config.ts'),
-    "export default { targets: [{ name: 'web', platform: 'web' }] };\n",
+    `import { defineEngine } from ${JSON.stringify(import.meta.resolve('@e2e-dev/core/engine'))};\nexport default { targets: [{ name: 'web', engine: defineEngine({ name: 'stub', version: '1.0.0', spiVersion: 1, platform: 'web' }) }] };\n`,
     'utf8',
   );
   const stdout = vi.spyOn(process.stdout, 'write').mockImplementation(() => true);

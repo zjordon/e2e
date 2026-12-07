@@ -18,7 +18,7 @@ import type {
   LocatorExpression,
   OperationContext,
   SemanticNode,
-} from 'e2e/engine';
+} from '@e2e-dev/core/engine';
 import { web, surfaceOf } from '../../src/index.ts';
 import { startFixtureApp, type FixtureApp } from '../helpers/fixture-app.ts';
 import { decodePng } from '../helpers/png.ts';
@@ -216,11 +216,13 @@ describe('web engine lifecycle', () => {
       'actions',
       'artifacts',
       'browser',
+      'computed-style',
       'keyboard',
       'location',
       'observation',
       'pointer',
       'state',
+      'viewport-intersection',
     ]);
     expect(engine.name).toBe('web');
   });
@@ -490,7 +492,7 @@ describe('web engine lifecycle', () => {
         };
         await expect(engine.locate!(child, operation('dv1'))).rejects.toMatchObject({
           code: 'UNSUPPORTED_CAPABILITY',
-          message: 'displayValue queries cannot scope child queries or serve as a has-filter in this engine',
+          message: 'displayValue queries cannot scope child queries or serve as a has or hasNot filter in this engine',
         });
         await expect(
           engine.locate!({ kind: 'filter', source: byRole('main'), has: shared }, operation('dv1')),
@@ -767,6 +769,19 @@ describe('web engine lifecycle', () => {
       });
     });
 
+    it('refuses to swipe a node with no box even when its child is under aim', async () => {
+      await inAttempt('dc2', async () => {
+        await engine.session!.open!(`${app.url}/`, operation('dc2'));
+        const page = surfaceOf(engine)!.page();
+        await page.setContent(`
+          <body style="margin: 0"><ul aria-label="Feed" style="display: contents"><li style="display: block; height: 400px">Item</li></ul></body>`);
+        const [feed] = await engine.locate!(byRole('list'), operation('dc2'));
+        await expect(
+          engine.perform!(feed!.ref, { kind: 'swipe', direction: 'down' }, operation('dc2')),
+        ).rejects.toMatchObject({ code: 'NOT_ACTIONABLE' });
+      });
+    });
+
     it('walks through a display:contents element to the fields it lays out', async () => {
       await inAttempt('dc1', async () => {
         await engine.session!.open!(`${app.url}/contents`, operation('dc1'));
@@ -930,6 +945,38 @@ describe('web engine lifecycle', () => {
       await expect(
         engine.state!.restore({ format: 'playwright-storage-state', version: 1, data: '/etc/passwd' }, operation('s1')),
       ).rejects.toMatchObject({ code: 'INVALID_STATE' });
+    });
+  });
+
+  it('renders at deviceScaleFactor: app.screenshot() is at device pixels, the observation at CSS pixels', async () => {
+    const engine = web({ viewport: { width: 400, height: 300 }, deviceScaleFactor: 2 });
+    await withAttempt(engine, app, artifactsDir, 'd1', async () => {
+      await engine.session!.open!(`${app.url}/form`, operation('d1'));
+      expect(await surfaceOf(engine)!.page().evaluate(() => devicePixelRatio)).toBe(2);
+
+      const file = await engine.artifacts!.screenshot('scaled', operation('d1'));
+      expect(decodePng(new Uint8Array(readFileSync(path.join(artifactsDir, file))))).toMatchObject({ width: 800, height: 600 });
+
+      const snapshot = await engine.observe!(operation('d1'), { pixels: true });
+      expect(snapshot.viewport).toEqual({ width: 400, height: 300 });
+      expect(snapshot.pixels).toMatchObject({ width: 400, height: 300, scale: 1 });
+    });
+  });
+
+  it('keeps deviceScaleFactor on the contexts that replace the first: a state reset and a session restore', async () => {
+    const engine = web({ viewport: { width: 400, height: 300 }, deviceScaleFactor: 2 });
+    await withAttempt(engine, app, artifactsDir, 'd2', async () => {
+      const ratio = (): Promise<number> => surfaceOf(engine)!.page().evaluate(() => devicePixelRatio);
+      await engine.session!.open!(`${app.url}/form`, operation('d2'));
+      const state = await engine.state!.capture(operation('d2'));
+
+      await engine.session!.reset!(operation('d2'));
+      await engine.session!.open!(`${app.url}/form`, operation('d2'));
+      expect(await ratio()).toBe(2);
+
+      await engine.state!.restore(state, operation('d2'));
+      await engine.session!.open!(`${app.url}/form`, operation('d2'));
+      expect(await ratio()).toBe(2);
     });
   });
 

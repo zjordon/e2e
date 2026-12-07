@@ -1,10 +1,12 @@
 import { defineConfig } from 'vitest/config';
 
 /**
- * Telemetry stays off for every test and every CLI the tests spawn, which
+ * Telemetry and the update check stay off for every test and every CLI the tests spawn, which
  * inherit the environment. The telemetry suite opts back in per instance.
+ * A blank `E2E_CACHE_DIR` keeps a developer's shared cache out of the
+ * fixture projects, which read and write their own `.e2e/cache`.
  */
-const env = { E2E_TELEMETRY_DISABLED: '1' };
+const env = { E2E_TELEMETRY_DISABLED: '1', E2E_UPDATE_CHECK_DISABLED: '1', E2E_CACHE_DIR: '' };
 
 /**
  * Unit tests are pure and run fully in parallel. Integration tests own real
@@ -36,6 +38,9 @@ export default defineConfig({
         test: {
           name: 'integration',
           include: ['tests/integration/**/*.test.ts'],
+          // @e2e-dev/core's too, so the runner and a test reach one copy of its module state.
+          // Unit tests load it through Vite's runner instead, where `vi.mock` reaches its modules.
+          server: { deps: { external: [/[\\/]packages[\\/](?:core|e2e|web|mobile|github|kernel|eas)[\\/]dist[\\/]/] } },
           testTimeout: 30_000,
           hookTimeout: 30_000,
           pool: 'forks',

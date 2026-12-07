@@ -1,0 +1,242 @@
+---
+title: 実行のデバッグ
+description: "トレースページ、失敗時のスクリーンショットとアプリログ、headed での再実行、ステップ実行、エージェントのモデル呼び出しを使って、失敗したエンドツーエンドテストをデバッグします。"
+"og:image": "https://e2e.com/docs/images/og/debugging.png?v=38a51086e1"
+"twitter:image": "https://e2e.com/docs/images/og/debugging.png?v=38a51086e1"
+keywords: [trace, failure, report, artifacts]
+---
+
+失敗したテストは、エラー内容とトレースページのパスを出力します。以下の手順を上から順にたどり、
+失敗の原因が分かったところで止めてください。
+
+## 失敗内容を読む
+
+`list` レポーターの `Failed Tests` セクションには、エラー、失敗した行、失敗したロケーターの
+近い候補、アプリが出力したログ、トレースページが表示されます。
+
+```text
+ FAIL  |web| tests/todos.e2e.ts > shows the remaining count
+LOCATOR_NOT_FOUND: locator did not become visible: getByRole("heading", name: "Todos")
+ ❯ tests/todos.e2e.ts:31:3
+ ❯ at http://127.0.0.1:4271/nope
+ ❯ app 2 errors, 2 warnings logged
+   × console error: Error occurred prerendering page "/todos"
+   × network error: GET /api/todos 500 Internal Server Error
+ ❯ trace .e2e/results/todos-shows-the-remaining-count-796fac5f12ab34cd/trace.md
+```
+
+エラーコードが原因を示しており、[よくあるエラー](/reference/errors#common-errors) にそれぞれの
+主な原因と対処法がまとまっています。[終了コード](/reference/errors#exit-codes) から失敗の種類と、
+リトライで解決する可能性があるかが分かります。
+
+実行全体のサマリーを得るには、`.e2e/summary.md` を書き出す
+[`markdown`](/reference/reporters#markdown) レポーターを追加します。スクリプトから同じ情報を読む
+場合は [`report.json`](/reference/reporters#report-json) を使います。
+
+<a id="traces" />
+
+## トレースページを開く
+
+デフォルトでは、失敗、タイムアウト、中断、または flaky になったテストごとに、`.e2e/results/`
+配下のディレクトリにトレースページ `trace.md` が生成されます。リンクが機能するよう、エディターの
+Markdown プレビューで開いてください。各ステップで行われた操作、アプリログ、エージェントの直近の
+モデルターン、失敗時の画面が順に並んでいます。
+
+<Accordion title="トレースページの例">
+
+````markdown
+# ✗ todos › shows the remaining count
+
+`tests/todos.e2e.ts` · failed · 2.2s
+
+**ASSERTION_FAILED**
+
+```text
+expect.toHaveText failed
+locator: getByRole("status", name: "Remaining")
+expected: text "1 remaining"
+observed: text "0 remaining" (match count 1)
+```
+
+Ran on: browser `chromium 141.0.7390.37` · user agent `Mozilla/5.0 (Macintosh; …) HeadlessChrome/141.0.7390.37 Safari/537.36`
+
+Look at: `tests/todos.e2e.ts:15`
+
+## Steps
+
+1. ✓ `app.open` `/todos` (37ms in beforeEach) — `tests/todos.e2e.ts:4`
+2. ✓ `agent.act` "Add a todo named Milk." (429ms, 2 model calls) — `tests/todos.e2e.ts:12`
+   - cache: no replay: nothing recorded for this step yet; recording saved (`.e2e/cache/1227d5a6….json`)
+   - type "Milk" into textbox "New todo" (17ms)
+   - press "Enter" on the focused field (5ms)
+   - ✗ network error: `POST /api/todos 500 Internal Server Error`
+   - screen: 6 changes since step 1 at `/todos`, 38 nodes
+     - `added listitem "Milk Delete Milk" testid="todo"`
+     - `added checkbox "Milk"`
+     - `changed status "Remaining" text="1 remaining" (was: status "Remaining" text="0 remaining")`
+     - 3 more
+3. ✓ `locator.check` `getByLabel("Milk")` (13ms) — `tests/todos.e2e.ts:14`
+   - check checkbox "Milk" (13ms)
+   - screen: 3 changes since step 2 at `/todos`, 38 nodes
+     - `added checkbox "Milk" [checked]`
+     - `changed status "Remaining" text="0 remaining" (was: status "Remaining" text="1 remaining")`
+     - `removed checkbox "Milk"`
+4. ✗ `expect.toHaveText` `getByRole("status", name: "Remaining")` (1.6s) — **ASSERTION_FAILED** — `tests/todos.e2e.ts:15`
+   - expect gave up after 16 reads in 1.6s: text "0 remaining" (1 match) x16
+
+## App log
+
+What the app logged, oldest first, with the step it happened in.
+
+- step 2 · ✗ network error: `POST /api/todos 500 Internal Server Error`
+
+## Screen at failure
+`http://127.0.0.1:4271/todos` · viewport 1280x720 · 38 nodes
+
+![screenshot at failure](attempt-1/screenshots/001-failure.png)
+
+```text
+#n29 textbox "New todo"
+#n30 button "Add"
+ #n35 listitem "Milk Delete Milk" testid="todo"
+  #n36 checkbox "Milk" [checked]
+#n40 status "Remaining" text="0 remaining"
+```
+````
+
+</Accordion>
+
+`--trace` を指定すると、成功したテストも含め実行内のすべてのテストのトレースページを保存します。
+モードについては [`trace`](/reference/config#trace)、各セクションの内容については
+[トレースページに含まれる内容](/reference/config#what-a-trace-page-holds) を参照してください。
+
+## 画面とアプリログを確認する
+
+**Screen at failure** セクションには、失敗時のスクリーンショットとテストが見ていたセマンティックツリーが
+入っています。失敗したロケーターや期待値と見比べてください。
+
+**App log** セクションには、アプリのコンソール出力、未キャッチ例外、失敗したリクエストがステップごとに
+記録されています。アサーションが終始同じ誤った値を読み続けていた場合はここを確認してください。
+多くの場合、失敗したリクエストが原因です。読み取り値が途中で変わっていたアサーションはアプリとの
+競合状態です。
+
+<a id="artifacts" /><a id="console-output" />
+
+スクリーンショット、動画、ダウンロードファイルはテストのディレクトリに保存されます。一覧は
+[実行で記録される内容](/reference/config#what-a-run-captures) にあります。テスト内の `console.log` は
+実行中に [テスト名を見出しとして](/reference/reporters#console-output) 出力されます。
+
+## 実際の動きを目で見る
+
+ブラウザを表示してテストを再実行します。`--video` を付けると実行を録画できます。
+
+<CodeGroup>
+```bash npm
+npx e2e run tests/todos.e2e.ts --headed
+```
+
+```bash pnpm
+pnpm exec e2e run tests/todos.e2e.ts --headed
+```
+
+```bash bun
+bunx e2e run tests/todos.e2e.ts --headed
+```
+</CodeGroup>
+
+各録画はその試行のディレクトリに保存され、失敗の要約にパスが表示されます。CI では設定に
+`video: 'on-first-retry'` を指定してください。初回で成功したテストは録画せず、flaky なテストは
+リトライ時の録画を残します。
+
+すべてのモード、設定の優先順位、録画に対応しないエンジンでの動作は
+[録画](/reference/config#recording) を参照してください。
+
+## テストをステップ実行する
+
+`--step` は最初のステップを実行した後、キーを押すまで後続の各ステップを一時停止します。`--headed` を
+併用すると、ステップの合間にブラウザを確認できます。
+
+<CodeGroup>
+```bash npm
+npx e2e run tests/checkout.e2e.ts --step --headed
+```
+
+```bash pnpm
+pnpm exec e2e run tests/checkout.e2e.ts --step --headed
+```
+
+```bash bun
+bunx e2e run tests/checkout.e2e.ts --step --headed
+```
+</CodeGroup>
+
+プロンプトで Enter を押すと一時停止中のステップを実行し、`s` で画面を表示、`l` でアプリログを表示、
+`q` で実行を停止します。一時停止中の時間はステップ、テスト、実行のタイムアウトにはカウントされません。
+すべてのキーと一時停止せずに実行される処理は [ステップモード](/reference/cli#step-mode) にあります。
+
+<a id="step-through-a-test-without-a-terminal" />
+
+コーディングエージェントのシェルなど端末がない環境では、`--step` はバックグラウンドでテストを実行し、
+最初に一時停止したステップとその画面を返します。以降のステップは `e2e run --step next`、残りを
+すべて実行するには `--step rest`、実行を終了するには `--step stop` を使います。
+[ステップコマンド](/reference/cli#step-commands) を参照してください。
+
+## テストを一時停止する
+
+[`screen.pause()`](/reference/screen#screen-pause) を使うと、アプリを開いたまま指定した行で
+テストを一時停止し、再開するまで待機できます。ループの各反復など、その行が実行されるたびに一時停止します。
+
+```ts title="tests/checkout.e2e.ts"
+import { test } from '@e2e-dev/web';
+
+test('pays with a card', async ({ app, screen }) => {
+  await app.open('/checkout');
+  await screen.pause();
+});
+```
+
+一時停止中にブラウザを見るには `--headed` を付けて実行します。`--step` のプロンプトと同様に、Enter で
+再開、`s` で画面、`l` でアプリログを確認できます。端末がない場合は、同じディレクトリの別シェルから
+`e2e run --step next` で再開します。CI では `screen.pause()` が即座にテストを失敗させるため、
+コミット前に削除してください。
+
+<a id="agent-steps" />
+
+## モデルに送られた内容を確認する
+
+`agent.act` や `agent.assert` ステップをライブで再実行し、エージェントの動作を記録します。
+
+<CodeGroup>
+```bash npm
+npx e2e run tests/todos.e2e.ts --no-cache --debug --ai-trace
+```
+
+```bash pnpm
+pnpm exec e2e run tests/todos.e2e.ts --no-cache --debug --ai-trace
+```
+
+```bash bun
+bunx e2e run tests/todos.e2e.ts --no-cache --debug --ai-trace
+```
+</CodeGroup>
+
+`--debug` は各エージェントステップを 1 行ずつ並べた表を出力し、所要時間、モデル呼び出し回数、トークン数、
+プロンプトキャッシュの割合、およびプロバイダーが返す場合はコストを表示します。
+[デバッグ出力](/reference/cli#debug-output) を参照してください。
+
+`--ai-trace` はすべてのモデル呼び出しを `.e2e/ai-trace.json` に書き出します。[出力](/reference/cli#output)
+の手順に従い unbox-ai で読むと、プロンプトとツール呼び出しを確認できます。リプレイされたステップは
+モデルを呼び出さず AI トレースを残さないため、`--no-cache` を付けることでフロー全体をトレースし、
+古い [記録](/cache) の影響も除外できます。モデルが見る内容と実行できる操作は
+[エージェントステップ](/agent-steps) で解説しています。
+
+## 次のステップ
+
+<CardGroup cols={2}>
+  <Card title="CLI リファレンス" icon="terminal" href="/reference/cli#e2e-run">
+    `e2e run` のすべてのフラグを確認します。
+  </Card>
+  <Card title="エラー" icon="triangle-exclamation" href="/reference/errors">
+    すべてのエラーコードと、主な原因および対処法を確認します。
+  </Card>
+</CardGroup>

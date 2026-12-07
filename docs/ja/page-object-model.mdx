@@ -1,0 +1,103 @@
+---
+title: ページオブジェクト
+description: "1 つの画面のロケーターと操作をクラスにまとめ、フィクスチャとしてテストに渡すことで e2e でページオブジェクトモデルを使い、適した箇所にエージェントのゴールを組み合わせます。"
+"og:image": "https://e2e.com/docs/images/og/page-objects.png?v=c53bbc6604"
+"twitter:image": "https://e2e.com/docs/images/og/page-objects.png?v=c53bbc6604"
+---
+
+ページオブジェクトは、ひとつの画面のロケーターと操作を一か所にまとめるものです。テストでは同じ検索を繰り返し書かずに、そのメソッドを呼び出します。どのテストフレームワークでも使える設計パターンなので、Playwright や Selenium でページオブジェクトを書いたことがあれば、なじみのある形です。
+
+e2e のページオブジェクトは、`screen` を受け取る通常の TypeScript クラスです。フィクスチャを通してテストに渡します。
+
+## ページオブジェクトを作る
+
+コンストラクターで `screen` を受け取り、ロケーターを作ります。ロケーターは遅延評価されるため、メソッドで使うまで要素の検索は行われません。
+
+```ts title="tests/pages/sign-in-page.ts"
+import type { Locator, Screen, Secret } from 'e2e';
+
+export class SignInPage {
+  readonly email: Locator;
+  readonly password: Locator;
+  readonly submit: Locator;
+  readonly error: Locator;
+
+  constructor(readonly screen: Screen) {
+    this.email = screen.getByLabel('Email');
+    this.password = screen.getByLabel('Password');
+    this.submit = screen.getByRole('button', 'Sign in');
+    this.error = screen.getByRole('alert');
+  }
+
+  async signIn(email: string, password: string | Secret) {
+    await this.email.fill(email);
+    await this.password.fill(password);
+    await this.submit.tap();
+  }
+}
+```
+
+ファイル名の末尾を `.e2e.ts` にしないでください。ランナーがテストとして収集してしまいます。
+
+## フィクスチャとして渡す
+
+`test.extend` のフィクスチャ内でページオブジェクトを作成します。この `test` をインポートするテストは、`beforeEach` を書かずに受け取れます。
+
+```ts title="tests/fixtures.ts"
+import { test as base } from 'e2e';
+import { SignInPage } from './pages/sign-in-page.ts';
+
+export const test = base.extend<{ signInPage: SignInPage }>({
+  signInPage: async ({ screen }, use) => {
+    await use(new SignInPage(screen));
+  },
+});
+```
+
+```ts title="tests/sign-in.e2e.ts"
+import { expect } from 'e2e';
+import { test } from './fixtures.ts';
+
+test('rejects a wrong password', async ({ app, signInPage }) => {
+  await app.open();
+  await signInPage.signIn('ada@example.test', 'not-the-password');
+  await expect(signInPage.error).toHaveText('Wrong email or password');
+});
+```
+
+## 複数のプラットフォームで使えるようにする
+
+Web とモバイルのターゲットで共有するページオブジェクトには `screen` を使います。キーボード入力、CSS セレクター、`evaluate` などのブラウザ API には `browser` を、デバイス API には `device` を使います。
+
+`browser` や `device` に基づくページオブジェクトのフィクスチャも、すべてのターゲットでセットアップされます。該当するフィクスチャがないターゲットでは `browser` や `device` が `undefined` になり、メソッドを呼び出したときに `TypeError` が発生します。
+
+`browser` のページオブジェクトを使うテストを Web だけで実行するには、そのテストに `platforms: ['web']` を設定します。設定しないテストはすべてのターゲットで実行されます。
+
+## エージェントのゴールを組み込む
+
+メソッドの引数で `agent` を受け取れば、アプリの改修でよく変わる操作を、ゴールとしてメソッドにまとめられます。
+
+```ts
+async addCard(agent: Agent, name: string) {
+  await agent.act('add a new card named {name}', { params: { name } });
+}
+```
+
+フィクスチャ内で `agent` を参照しないでください。その `test` の全テストで、決定論的なテストも含めてモデルの設定が必要になってしまいます。
+
+ページオブジェクトのメソッドには、フローに沿ってクリックするだけのものも多くあります。それらはひとつの [`agent.act` のゴール](/core-concepts#goals)で置き換えられます。全テストが繰り返し使い、厳密に実行する必要があるステップはメソッドとして残してください。結果の確認はメソッド内に隠さず、テスト側に書いて見えるようにしておきます。
+
+1 つのテストだけで使う短い指示はその場にインラインで書き、長い指示にはローカルの `const` で名前を付けます。複数のテストで繰り返す指示は TypeScript モジュールからエクスポートし、テストデータは `params` で渡してください。
+
+ログイン済みの状態でテストを始める場合、毎回 `signIn` を呼ぶ必要はありません。代わりに、セッションを一度保存します。[認証](/authentication)を参照してください。
+
+## 次のステップ
+
+<CardGroup cols={2}>
+  <Card title="認証" icon="key" href="/authentication">
+    一度ログインしてセッションを再利用します。
+  </Card>
+  <Card title="テスト API" icon="code" href="/reference/test#your-own-fixtures">
+    フィクスチャのセットアップ、後処理、実行順序を確認します。
+  </Card>
+</CardGroup>

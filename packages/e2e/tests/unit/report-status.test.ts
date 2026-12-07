@@ -5,13 +5,15 @@
  */
 
 import { describe, expect, it } from 'vitest';
-import { resolveConfig, type ResolvedConfig, type ResolvedTarget } from '../../src/config/resolve.ts';
-import type { SerializedError } from '../../src/internal/errors.ts';
-import { uuidv7 } from '../../src/internal/ids.ts';
+import { type ResolvedConfig, type ResolvedTarget } from '@e2e-dev/core/lib/config/resolve';
+import { resolveConfig } from '../../src/config/resolve-run.ts';
+import type { SerializedError } from '@e2e-dev/core/lib/internal/errors';
+import { uuidv7 } from '@e2e-dev/core/lib/internal/ids';
 import { buildReport, type BuildReportOptions } from '../../src/report/build.ts';
-import type { AttemptRecord, ResultRecord, SerialAttemptRecord, SerialGroupRecord } from '../../src/run/records.ts';
-import type { StepRecord } from '../../src/run/steps.ts';
+import type { AttemptRecord, ResultRecord, SerialAttemptRecord, SerialGroupRecord } from '@e2e-dev/core/lib/run/records';
+import type { StepRecord } from '@e2e-dev/core/lib/run/steps';
 import { assertValidReport } from '../helpers/report-schema.ts';
+import { stubEngine } from '../helpers/fake-engine.ts';
 
 const AT = '2026-01-01T00:00:00.000Z';
 
@@ -101,6 +103,27 @@ function build(overrides: Partial<BuildReportOptions>): ReturnType<typeof buildR
   return document;
 }
 
+describe('step labels', () => {
+  const withLabel = (label: string): ResultRecord => {
+    const result = failedResult(productFailure);
+    const step: StepRecord = { id: uuidv7(), index: 0, kind: 'resource', api: 'request.get', label, status: 'passed', startedAt: AT, durationMs: 1, events: [], artifacts: [] };
+    return { ...result, attempts: [{ ...result.attempts[0]!, steps: [step] }] };
+  };
+  const reportedLabel = (label: string): string => build({ results: [withLabel(label)] }).run.results[0]!.attempts[0]!.steps[0]!.label;
+
+  it('keeps a label of 8192 code points whole, though a character outside the BMP takes two UTF-16 units', () => {
+    const label = `${'x'.repeat(8191)}😀`;
+    expect(label).toHaveLength(8193);
+    expect(reportedLabel(label)).toBe(label);
+  });
+
+  it('cuts a longer label to 8192 code points, the last an ellipsis', () => {
+    const cut = reportedLabel(`${'😀'.repeat(8193)}`);
+    expect([...cut]).toHaveLength(8192);
+    expect(cut.endsWith('😀…')).toBe(true);
+  });
+});
+
 describe('result tags', () => {
   it('carries the tags a test declares, an empty list when it declares none', () => {
     const plain = failedResult(productFailure);
@@ -176,6 +199,7 @@ function serialAttempt(index: number, error: SerializedError): SerialAttemptReco
   });
   return {
     id: uuidv7(),
+    cutRetry: false,
     index,
     status: 'failed',
     startedAt: AT,
@@ -214,6 +238,14 @@ function failedSerialGroup(...errors: SerializedError[]): Pick<BuildReportOption
 }
 
 describe('run status derivation for a serial group', () => {
+  it('serializes the runner cut-retry decision', () => {
+    const records = failedSerialGroup(productFailure, productFailure);
+    const attempts = records.serialGroups![0]!.attempts;
+    attempts[1]!.cutRetry = true;
+    const serialized = build(records).run.serialGroups[0]!.attempts;
+    expect(serialized.map((attempt) => attempt.cutRetry)).toEqual([false, true]);
+  });
+
   it('is blocked when the failing member of the last attempt carries a blockable code', () => {
     expect(build(failedSerialGroup(blocked)).run.status).toBe('blocked');
   });
@@ -269,7 +301,7 @@ describe('run limits', () => {
   it('fills the block from the largest per-agent values and the fixed ones, in the report-1 shape', () => {
     const config = resolveConfig(
       {
-        targets: [{ name: 'web', platform: 'web' }],
+        targets: [{ name: 'web', engine: stubEngine('web') }],
         agents: {
           default: { maxObservationBytes: 4_096, maxInputTokens: 200_000 },
           ux: { maxObservationBytes: 65_536, maxInputTokens: 8_000 },

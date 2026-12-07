@@ -6,14 +6,17 @@
  */
 
 import { createHash } from 'node:crypto';
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, truncateSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
-import type { ArtifactStore, StoredArtifact } from '../../src/types.ts';
-import { SecretLedger } from '../../src/internal/redact.ts';
-import { createAttemptArtifacts } from '../../src/run/artifacts.ts';
-import { SecretExposure, type SecretExposureLevel, type SessionSecrecy } from '../../src/run/secrecy.ts';
+import type { ArtifactStore, StoredArtifact } from '@e2e-dev/core/lib/types';
+import type { ResolvedTarget } from '@e2e-dev/core/lib/config/resolve';
+import { uuidv7 } from '@e2e-dev/core/lib/internal/ids';
+import { SecretLedger } from '@e2e-dev/core/lib/internal/redact';
+import { createAttemptArtifacts } from '@e2e-dev/core/lib/run/artifacts';
+import { buildReport } from '../../src/report/build.ts';
+import { assertValidReport } from '../helpers/report-schema.ts';
 
 const roots: string[] = [];
 function root(): string {
@@ -142,6 +145,52 @@ describe('createAttemptArtifacts with an ArtifactStore', () => {
     expect(record.sha256).toBeDefined();
   });
 
+  it('hands the store the file path, and the deprecated bytes still read the file', async () => {
+    const seen: { file: string; size: number; bytes: string }[] = [];
+    const artifacts = createAttemptArtifacts({
+      artifactsRoot: root(),
+      segments: ['web', 't', 'attempt-0'],
+      attemptId: 'a',
+      store: {
+        put: async (artifact) => {
+          seen.push({ file: artifact.file, size: readFileSync(artifact.file).byteLength, bytes: Buffer.from(artifact.bytes).toString('utf8') });
+          return { ref: 'r' };
+        },
+      },
+    });
+    writeFileSync(path.join(artifacts.dir, 'video.webm'), 'webm bytes');
+    artifacts.sink.register('video', 'video.webm');
+    await artifacts.settle();
+    expect(seen).toEqual([{ file: path.join(artifacts.dir, 'video.webm'), size: 10, bytes: 'webm bytes' }]);
+    expect(artifacts.records[0]!.ref).toBe('r');
+  });
+
+  it('stops waiting for a store call past its time, aborts its signal, and records no ref', async () => {
+    const signals: AbortSignal[] = [];
+    const hang = (signal: AbortSignal): Promise<never> => {
+      signals.push(signal);
+      return new Promise<never>(() => undefined);
+    };
+    const artifacts = createAttemptArtifacts({
+      artifactsRoot: root(),
+      segments: ['web', 't', 'attempt-0'],
+      attemptId: 'a',
+      storeTimeoutMs: 50,
+      store: {
+        put: (_artifact, { signal }) => hang(signal),
+        putLink: (_link, { signal }) => hang(signal),
+      },
+    });
+    writeFileSync(path.join(artifacts.dir, 'shot.png'), 'x');
+    artifacts.sink.register('screenshot', 'shot.png');
+    artifacts.sink.link('https://provider.test/video.mp4', { mediaType: 'video/mp4', startedAt: '2026-09-09T10:00:00.000Z' });
+    await artifacts.settle();
+    expect(signals).toHaveLength(2);
+    expect(signals.every((signal) => signal.aborted)).toBe(true);
+    expect(artifacts.records.map((record) => record.ref)).toEqual([undefined, undefined]);
+    expect(artifacts.records[0]!.path).toBe('web/t/attempt-0/shot.png');
+  });
+
   it('ignores an empty ref and never records a missing file', async () => {
     const artifacts = createAttemptArtifacts({
       artifactsRoot: root(),
@@ -178,6 +227,94 @@ describe('createAttemptArtifacts with an ArtifactStore', () => {
 });
 
 describe('artifact redaction labels', () => {
+  it.each([false, true])('marks files that never appeared incomplete and keeps reports schema-valid (store: %s)', async (withStore) => {
+    const store = capturing();
+    const attemptId = uuidv7();
+    const ledger = new SecretLedger([['api-key', 'missing-download-secret-9921']]);
+    const artifacts = createAttemptArtifacts({
+      artifactsRoot: root(),
+      segments: ['web', 'test-1', 'attempt-0'],
+      attemptId,
+      ledger: () => ledger,
+      ...(withStore ? { store } : {}),
+    });
+    writeFileSync(path.join(artifacts.dir, 'present.png'), 'x');
+    writeFileSync(path.join(artifacts.dir, 'present.txt'), 'ok');
+    artifacts.sink.register('screenshot', 'missing.png');
+    artifacts.sink.register('log', 'missing.txt');
+    artifacts.sink.register('download', 'missing.csv');
+    artifacts.sink.register('screenshot', 'present.png');
+    artifacts.sink.register('log', 'present.txt');
+
+    // Before settlement no path, size, or digest exists yet, so records stay incomplete.
+    for (const record of artifacts.records) {
+      expect(record.path).toBeUndefined();
+      expect(record.redaction).toBe('incomplete');
+    }
+
+    await artifacts.settle();
+
+    const [missingShot, missingLog, missingDownload, presentShot, presentLog] = artifacts.records;
+    for (const missing of [missingShot, missingLog, missingDownload]) {
+      expect(missing?.path).toBeUndefined();
+      expect(missing?.size).toBeUndefined();
+      expect(missing?.sha256).toBeUndefined();
+      expect(missing?.redaction).toBe('incomplete');
+    }
+    expect(presentShot).toMatchObject({ path: 'web/test-1/attempt-0/present.png', redaction: 'complete', size: 1 });
+    expect(presentLog).toMatchObject({ path: 'web/test-1/attempt-0/present.txt', redaction: 'complete', size: 2 });
+    expect(store.puts).toHaveLength(withStore ? 2 : 0);
+
+    const target = {
+      name: 'web',
+      index: 0,
+      platform: 'web',
+      engine: undefined,
+      app: { base: undefined, site: undefined, environment: 'test', identity: undefined },
+    } as unknown as ResolvedTarget;
+    const report = buildReport({
+      runId: uuidv7(),
+      config: undefined,
+      startedAt: '2026-01-01T00:00:00.000Z',
+      status: 'passed',
+      exitCode: 0,
+      results: [{
+        test: {
+          kind: 'test',
+          title: 'missing artifacts',
+          titlePath: ['missing artifacts'],
+          declarationIndex: 0,
+          sessions: [],
+          tags: [],
+          source: undefined,
+          file: 'tests/case.e2e.ts',
+          id: 'tests/case.e2e.ts::missing artifacts',
+          serialId: undefined,
+        },
+        target,
+        agent: 'default',
+        repeat: 0,
+        status: 'passed',
+        selected: true,
+        attempts: [{
+          id: attemptId,
+          index: 0,
+          status: 'passed',
+          startedAt: '2026-01-01T00:00:00.000Z',
+          durationMs: 10,
+          steps: [],
+          artifacts: artifacts.records,
+          secondaryErrors: [],
+          cleanup: 'complete',
+        }],
+      }],
+      serialGroups: [],
+      runErrors: [],
+      targetProvenance: new Map(),
+    });
+    assertValidReport(report);
+  });
+
   it('labels each kind by what the runner masked: a screenshot and a log complete, a video incomplete', async () => {
     const artifacts = createAttemptArtifacts({
       artifactsRoot: root(),
@@ -219,19 +356,13 @@ describe('artifact redaction labels', () => {
 describe('download redaction', () => {
   const SECRET = 'download-secret-Qx7-2718';
 
-  function secrecy(level: SecretExposureLevel, ledger = new SecretLedger([['api-key', SECRET]])): SessionSecrecy {
-    const exposure = new SecretExposure();
-    if (level !== 'none') exposure.raise(level);
-    return { ledger, exposure };
-  }
-
-  function downloads(level: SecretExposureLevel | undefined, store?: ArtifactStore) {
+  function downloads(withLedger: boolean, store?: ArtifactStore) {
     const artifacts = createAttemptArtifacts({
       artifactsRoot: root(),
       segments: ['web', 'test-1', 'attempt-0'],
       attemptId: 'att-1',
       ...(store === undefined ? {} : { store }),
-      ...(level === undefined ? {} : { secrecy: () => secrecy(level) }),
+      ...(withLedger ? { ledger: () => new SecretLedger([['api-key', SECRET]]) } : {}),
     });
     mkdirSync(path.join(artifacts.dir, 'downloads'));
     return artifacts;
@@ -239,7 +370,7 @@ describe('download redaction', () => {
 
   it('labels a download incomplete by default: bytes the app served, not rewritten', async () => {
     const store = capturing();
-    const artifacts = downloads(undefined, store);
+    const artifacts = downloads(false, store);
     const body = `id,key\n1,${SECRET}\n`;
     writeFileSync(path.join(artifacts.dir, 'downloads', 'export.csv'), body);
     artifacts.sink.register('download', 'downloads/export.csv');
@@ -249,8 +380,8 @@ describe('download redaction', () => {
     expect(Buffer.from(store.puts[0]!.bytes).toString('utf8')).toBe(body);
   });
 
-  it('rewrites a text download with nothing filled: a value can reach the app without a fill', async () => {
-    const artifacts = downloads('none');
+  it('rewrites a text download through the ledger: a value can reach the app without a fill', async () => {
+    const artifacts = downloads(true);
     writeFileSync(path.join(artifacts.dir, 'downloads', 'headers.txt'), `authorization: ${SECRET}\n`);
     artifacts.sink.register('download', 'downloads/headers.txt');
     await artifacts.settle();
@@ -258,9 +389,61 @@ describe('download redaction', () => {
     expect(readFileSync(path.join(artifacts.dir, 'downloads', 'headers.txt'), 'utf8')).toBe('authorization: <secret:api-key>\n');
   });
 
-  it('rewrites a text download through the ledger once a secret was filled, and labels it complete', async () => {
+  it('rewrites a provider key in a download whole, beside a secret of the run or alone', async () => {
+    const key = 'sk-proj-artifact-4c9e1a7f2b6d8035';
+    const beside = { revision: 1, values: () => [], providerKeys: () => [['OPENAI_API_KEY', key] as const] };
+    const withSecret = new SecretLedger([['api-key', SECRET]], beside);
+    expect(withSecret.redact(key)).toBe('<secret:OPENAI_API_KEY>');
+    const rewritten = createAttemptArtifacts({ artifactsRoot: root(), segments: ['web', 'test-1', 'attempt-0'], attemptId: 'att-1', ledger: () => withSecret });
+    mkdirSync(path.join(rewritten.dir, 'downloads'));
+    writeFileSync(path.join(rewritten.dir, 'downloads', 'export.txt'), `secret ${SECRET}\nkey ${key}\n`);
+    rewritten.sink.register('download', 'downloads/export.txt');
+    await rewritten.settle();
+    expect(rewritten.records[0]).toMatchObject({ redaction: 'complete' });
+    expect(readFileSync(path.join(rewritten.dir, 'downloads', 'export.txt'), 'utf8')).toBe('secret <secret:api-key>\nkey <secret:OPENAI_API_KEY>\n');
+
     const store = capturing();
-    const artifacts = downloads('filled', store);
+    const keyOnly = createAttemptArtifacts({ artifactsRoot: root(), segments: ['web', 'test-2', 'attempt-0'], attemptId: 'att-2', ledger: () => new SecretLedger([], beside), store });
+    mkdirSync(path.join(keyOnly.dir, 'downloads'));
+    writeFileSync(path.join(keyOnly.dir, 'downloads', 'export.txt'), `key ${key}\n`);
+    keyOnly.sink.register('download', 'downloads/export.txt');
+    await keyOnly.settle();
+    expect(readFileSync(path.join(keyOnly.dir, 'downloads', 'export.txt'), 'utf8')).toBe('key <secret:OPENAI_API_KEY>\n');
+    expect(keyOnly.records[0]).toMatchObject({ redaction: 'incomplete' });
+    expect(store.puts[0]).toMatchObject({ redaction: 'incomplete' });
+    expect(Buffer.from(store.puts[0]!.bytes).toString('utf8')).toBe('key <secret:OPENAI_API_KEY>\n');
+  });
+
+  it.each([
+    { withAppSecret: false, overLimit: false },
+    { withAppSecret: false, overLimit: true },
+    { withAppSecret: true, overLimit: true },
+  ])('bounds download scans (app secret: $withAppSecret, over limit: $overLimit)', async ({ withAppSecret, overLimit }) => {
+    const key = 'sk-proj-large-download-5a31b9b578f0';
+    const beside = { revision: 1, values: () => [], providerKeys: () => [['OPENAI_API_KEY', key] as const] };
+    const ledger = new SecretLedger(withAppSecret ? [['api-key', SECRET]] : [], beside);
+    const artifacts = createAttemptArtifacts({ artifactsRoot: root(), segments: ['attempt'], attemptId: 'att', ledger: () => ledger });
+    const file = path.join(artifacts.dir, 'export.txt');
+    const body = `key ${key}\nsecret ${SECRET}\n`;
+    const size = 16 * 1024 * 1024 + Number(overLimit);
+    writeFileSync(file, body);
+    truncateSync(file, size);
+    artifacts.sink.register('download', 'export.txt');
+    await artifacts.settle();
+    const text = readFileSync(file, 'utf8');
+    const expected = withAppSecret
+      ? 'key <secret:OPENAI_API_KEY>\nsecret <secret:api-key>\n'
+      : overLimit ? body : `key <secret:OPENAI_API_KEY>\nsecret ${SECRET}\n`;
+    expect(text.startsWith(expected)).toBe(true);
+    expect(artifacts.records[0]).toMatchObject({
+      redaction: withAppSecret ? 'complete' : 'incomplete',
+      size: size + expected.length - body.length,
+    });
+  });
+
+  it('labels a rewritten download complete, and stores the rewritten bytes', async () => {
+    const store = capturing();
+    const artifacts = downloads(true, store);
     writeFileSync(path.join(artifacts.dir, 'downloads', 'export.json'), JSON.stringify({ key: SECRET }));
     artifacts.sink.register('download', 'downloads/export.json');
     await artifacts.settle();
@@ -273,7 +456,7 @@ describe('download redaction', () => {
   });
 
   it('rewrites fragments and encoded forms in a download, the way trace text entries are', async () => {
-    const artifacts = downloads('filled');
+    const artifacts = downloads(true);
     const cut = SECRET.slice(6, 20);
     const encoded = Buffer.from(SECRET).toString('base64');
     const body = `cut=${cut}\nencoded=${encoded}\n`;
@@ -291,7 +474,7 @@ describe('download redaction', () => {
       artifactsRoot: root(),
       segments: ['web', 'test-1', 'attempt-0'],
       attemptId: 'att-1',
-      secrecy: () => secrecy('filled', new SecretLedger([['api-key', 'pa"ss,word']])),
+      ledger: () => new SecretLedger([['api-key', 'pa"ss,word']]),
     });
     mkdirSync(path.join(artifacts.dir, 'downloads'));
     writeFileSync(path.join(artifacts.dir, 'downloads', 'export.csv'), 'id,key\n1,"pa""ss,word"\n');
@@ -303,7 +486,7 @@ describe('download redaction', () => {
 
   it('keeps a byte order mark on a rewritten download', async () => {
     const store = capturing();
-    const artifacts = downloads('filled', store);
+    const artifacts = downloads(true, store);
     const bom = Buffer.from([0xef, 0xbb, 0xbf]);
     writeFileSync(path.join(artifacts.dir, 'downloads', 'export.csv'), Buffer.concat([bom, Buffer.from(`key\n${SECRET}\n`)]));
     artifacts.sink.register('download', 'downloads/export.csv');
@@ -317,37 +500,37 @@ describe('download redaction', () => {
   });
 
   it('labels a scanned text download complete when it held nothing to redact', async () => {
-    const artifacts = downloads('filled');
+    const artifacts = downloads(true);
     writeFileSync(path.join(artifacts.dir, 'downloads', 'notes.txt'), 'nothing secret here');
     artifacts.sink.register('download', 'downloads/notes.txt');
     await artifacts.settle();
     expect(artifacts.records[0]).toMatchObject({ redaction: 'complete', size: 19 });
   });
 
-  it('leaves a download as served with no secret value, and a binary one with a fill, both incomplete', async () => {
-    const untainted = createAttemptArtifacts({
+  it('leaves a download as served with no secret value, and a binary one with a value, both incomplete', async () => {
+    const empty = createAttemptArtifacts({
       artifactsRoot: root(),
       segments: ['web', 'test-1', 'attempt-0'],
       attemptId: 'att-1',
-      secrecy: () => secrecy('none', new SecretLedger()),
+      ledger: () => new SecretLedger(),
     });
-    mkdirSync(path.join(untainted.dir, 'downloads'));
+    mkdirSync(path.join(empty.dir, 'downloads'));
     const body = `key=${SECRET}`;
-    writeFileSync(path.join(untainted.dir, 'downloads', 'env.txt'), body);
-    untainted.sink.register('download', 'downloads/env.txt');
-    await untainted.settle();
-    expect(untainted.records[0]).toMatchObject({ redaction: 'incomplete' });
-    expect(readFileSync(path.join(untainted.dir, 'downloads', 'env.txt'), 'utf8')).toBe(body);
+    writeFileSync(path.join(empty.dir, 'downloads', 'env.txt'), body);
+    empty.sink.register('download', 'downloads/env.txt');
+    await empty.settle();
+    expect(empty.records[0]).toMatchObject({ redaction: 'incomplete' });
+    expect(readFileSync(path.join(empty.dir, 'downloads', 'env.txt'), 'utf8')).toBe(body);
 
-    const tainted = downloads('filled');
+    const known = downloads(true);
     const binary = Buffer.concat([Buffer.from([0xff, 0xfe, 0x00]), Buffer.from(SECRET)]);
-    writeFileSync(path.join(tainted.dir, 'downloads', 'blob.bin'), binary);
-    writeFileSync(path.join(tainted.dir, 'downloads', 'broken.txt'), binary);
-    tainted.sink.register('download', 'downloads/blob.bin');
-    tainted.sink.register('download', 'downloads/broken.txt');
-    await tainted.settle();
-    expect(tainted.records.map((record) => record.redaction)).toEqual(['incomplete', 'incomplete']);
-    expect(readFileSync(path.join(tainted.dir, 'downloads', 'blob.bin')).equals(binary)).toBe(true);
-    expect(readFileSync(path.join(tainted.dir, 'downloads', 'broken.txt')).equals(binary)).toBe(true);
+    writeFileSync(path.join(known.dir, 'downloads', 'blob.bin'), binary);
+    writeFileSync(path.join(known.dir, 'downloads', 'broken.txt'), binary);
+    known.sink.register('download', 'downloads/blob.bin');
+    known.sink.register('download', 'downloads/broken.txt');
+    await known.settle();
+    expect(known.records.map((record) => record.redaction)).toEqual(['incomplete', 'incomplete']);
+    expect(readFileSync(path.join(known.dir, 'downloads', 'blob.bin')).equals(binary)).toBe(true);
+    expect(readFileSync(path.join(known.dir, 'downloads', 'broken.txt')).equals(binary)).toBe(true);
   });
 });

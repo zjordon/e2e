@@ -2,9 +2,9 @@ import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
-import { resultId } from '../../src/internal/ids.ts';
+import { resultId } from '@e2e-dev/core/lib/internal/ids';
 import type { Report1Document } from '../../src/report/build.ts';
-import { carryForward, lastFailedIds, readLastRun, reportArtifactPaths } from '../../src/run/last-run.ts';
+import { carryForward, fileDurationKey, lastFailedIds, previousFileDurations, readLastRun, readWithReruns, reportArtifactPaths } from '../../src/run/last-run.ts';
 
 /** Temp roots this file creates. A list, not one `dir`: a case may make several, and
  * `reportFile` is called more than once inside a case, so a single variable drops the
@@ -68,6 +68,31 @@ const leftOut = (id: string, reason = 'title does not match --grep'): Row => ({ 
 const idOf = (testId: string) => resultId(testId, 'web', 'default');
 const readLastFailed = async (file: string): Promise<ReadonlySet<string>> => lastFailedIds(await readLastRun(file));
 
+describe('readWithReruns', () => {
+  const lastRun = document([{ id: 'a', status: 'failed' }], [], { id: 'run-2' });
+  /** The run fields the fold reads, on the run `lastRun` is. */
+  const foldable = { id: 'run-2', project: { id: 'p' }, startedAt: '2026-11-23T00:00:00.000Z', durationMs: 1, usage: Object.fromEntries(['maxAgentContextBytes', 'maxLedgerBytes', 'maxObservationBytes', 'artifactBytes', 'downloads', 'events', 'modelTokens', 'maxModelCallsInStep', 'maxActionStepsInStep'].map((field) => [field, 0])) };
+
+  it('reads the whole run only when it is a report of the same run as report.json', async () => {
+    const same = reportFile(report([{ id: 'a', status: 'failed', repeat: 0 }, { id: 'b', status: 'passed', repeat: 0 }], [], foldable));
+    expect((await readWithReruns(same, lastRun))?.run.results.map((result) => result.testId)).toEqual(['a', 'b']);
+    // A report.json downloaded from CI beside a file an earlier local rerun left.
+    expect(await readWithReruns(reportFile(report([{ id: 'b', status: 'passed', repeat: 0 }], [], { ...foldable, id: 'run-1' })), lastRun)).toBeUndefined();
+  });
+
+  it('is no history when the file is missing, unreadable, or not a report', async () => {
+    const missing = path.join(path.dirname(reportFile('{}')), 'absent.json');
+    expect(await readWithReruns(missing, lastRun)).toBeUndefined();
+    expect(await readWithReruns(reportFile('{ not json'), lastRun)).toBeUndefined();
+    expect(await readWithReruns(reportFile(JSON.stringify({ schemaVersion: 'report-1', run: { id: 'run-2' } })), lastRun)).toBeUndefined();
+    // A serial group whose attempt lists no members, which the tally reads.
+    const memberless = { ...foldable, serialGroups: [{ id: 'g', repeat: 0, attempts: [{ artifacts: [] }] }] };
+    expect(await readWithReruns(reportFile(report([{ id: 'a', status: 'failed', repeat: 0 }], [], memberless)), lastRun)).toBeUndefined();
+    // A report-1 file with the right id but without what the fold reads: a project, a start, usage.
+    expect(await readWithReruns(reportFile(report([{ id: 'a', status: 'failed', repeat: 0 }], [], { id: 'run-2' })), lastRun)).toBeUndefined();
+  });
+});
+
 describe('readLastRun and lastFailedIds', () => {
   it('collects the ids of the results that did not pass or that the run never carried out', async () => {
     const ids = await readLastFailed(
@@ -79,6 +104,8 @@ describe('readLastRun and lastFailedIds', () => {
           { id: 'timed-out', status: 'timed-out' },
           { id: 'interrupted', status: 'interrupted' },
           { id: 'explicit', status: 'skipped', skip: { cause: 'explicit', reason: 'later' } },
+          { id: 'fixme', status: 'skipped', skip: { cause: 'fixme', reason: 'fixme: crashes on Android' } },
+          { id: 'todo', status: 'skipped', skip: { cause: 'todo', reason: 'todo' } },
           { id: 'filtered', status: 'skipped', skip: { cause: 'filtered', reason: 'tag filter did not match' } },
           { id: 'setup-failed', status: 'skipped', skip: { cause: 'setup-failed', reason: 'setup for session "user" failed' } },
           { id: 'predecessor', status: 'skipped', skip: { cause: 'serial-predecessor-failed', reason: 'step 1 failed' } },
@@ -296,5 +323,102 @@ describe('carryForward', () => {
 
   it('reads the tests a report carries back as ones to run again', async () => {
     expect([...(await readLastFailed(reportFile(report([passed('a')], [], { carried: { results: [failed('owed')] } }))))]).toEqual([idOf('owed')]);
+  });
+});
+
+describe('previousFileDurations', () => {
+  it('sums every attempt of every result per target and file', async () => {
+    const durations = await previousFileDurations(
+      reportFile(
+        report([
+          { id: 'one', status: 'passed', attempts: [{ durationMs: 120, artifacts: [] }, { durationMs: 80, artifacts: [] }] },
+          { id: 'two', status: 'passed', attempts: [{ durationMs: 50, artifacts: [] }] },
+          { id: 'other', status: 'passed', file: 'tests/b.e2e.ts', attempts: [{ durationMs: 7, artifacts: [] }] },
+          { id: 'mobile', status: 'passed', targetId: 'mobile', attempts: [{ durationMs: 9, artifacts: [] }] },
+        ]),
+      ),
+    );
+    expect(durations.get(fileDurationKey('web', 'tests/a.e2e.ts'))).toBe(250);
+    expect(durations.get(fileDurationKey('web', 'tests/b.e2e.ts'))).toBe(7);
+    expect(durations.get(fileDurationKey('mobile', 'tests/a.e2e.ts'))).toBe(9);
+  });
+
+  it('times a serial file by its group and leaves a file that never ran untimed', async () => {
+    const durations = await previousFileDurations(
+      reportFile(
+        report(
+          [
+            { id: 'member', status: 'passed', file: 'tests/serial.e2e.ts' },
+            { id: 'skipped', status: 'skipped', file: 'tests/skipped.e2e.ts' },
+          ],
+          [],
+          {
+            serialGroups: [
+              {
+                id: 'group',
+                file: 'tests/serial.e2e.ts',
+                targetId: 'web',
+                status: 'passed',
+                attempts: [{ durationMs: 300, artifacts: [], members: [] }],
+              },
+            ],
+          },
+        ),
+      ),
+    );
+    expect(durations.get(fileDurationKey('web', 'tests/serial.e2e.ts'))).toBe(300);
+    expect(durations.has(fileDurationKey('web', 'tests/skipped.e2e.ts'))).toBe(false);
+  });
+
+  it('leaves a file untimed when the run did not carry out all of it, and counts only the first of its repeats', async () => {
+    const attempts = [{ durationMs: 100, artifacts: [] }];
+    const durations = await previousFileDurations(
+      reportFile(
+        report([
+          { id: 'whole', status: 'passed', file: 'tests/whole.e2e.ts', attempts },
+          { id: 'failed', status: 'failed', file: 'tests/whole.e2e.ts', attempts },
+          { id: 'ran', status: 'passed', file: 'tests/filtered.e2e.ts', attempts },
+          leftOut('filtered', 'title does not match --grep'),
+          { id: 'cut', status: 'passed', file: 'tests/cut.e2e.ts', attempts },
+          { id: 'never', status: 'skipped', file: 'tests/cut.e2e.ts', skip: { cause: 'failure-limit', reason: 'stopped' } },
+          { id: 'stopped', status: 'interrupted', file: 'tests/interrupted.e2e.ts', attempts },
+          {
+            id: 'retry-cut',
+            status: 'failed',
+            file: 'tests/retry-cut.e2e.ts',
+            attempts: [{ status: 'failed', durationMs: 100, artifacts: [] }, { status: 'interrupted', durationMs: 5, artifacts: [] }],
+          },
+          { id: 'again-0', status: 'passed', file: 'tests/repeated.e2e.ts', repeat: 0, attempts },
+          { id: 'again-1', status: 'passed', file: 'tests/repeated.e2e.ts', repeat: 1, attempts },
+        ].map((row) => (row['id'] === 'filtered' ? { ...row, file: 'tests/filtered.e2e.ts' } : row))),
+      ),
+    );
+    expect([...durations]).toEqual([
+      [fileDurationKey('web', 'tests/whole.e2e.ts'), 200],
+      [fileDurationKey('web', 'tests/repeated.e2e.ts'), 100],
+    ]);
+  });
+
+  it('times a file whose other tests a platforms or targets list keeps off the target, but not one a filter left out', async () => {
+    const attempts = [{ durationMs: 100, artifacts: [] }];
+    const durations = await previousFileDurations(
+      reportFile(
+        report([
+          { id: 'common', status: 'passed', file: 'tests/platforms.e2e.ts', attempts },
+          { id: 'ios-only', status: 'skipped', selected: false, file: 'tests/platforms.e2e.ts', skip: { cause: 'platform-unavailable', reason: 'test declares platforms [ios]' } },
+          { id: 'clean-only', status: 'skipped', selected: false, file: 'tests/platforms.e2e.ts', skip: { cause: 'target-unavailable', reason: 'test declares targets [clean]' } },
+          { id: 'grep-ran', status: 'passed', file: 'tests/grep.e2e.ts', attempts },
+          { id: 'grep-out', status: 'skipped', selected: false, file: 'tests/grep.e2e.ts', skip: { cause: 'filtered', reason: 'title does not match --grep' } },
+        ]),
+      ),
+    );
+    expect([...durations]).toEqual([[fileDurationKey('web', 'tests/platforms.e2e.ts'), 100]]);
+  });
+
+  it('is no history, not an error, without a readable report', async () => {
+    const dir = mkdtempSync(path.join(os.tmpdir(), 'e2e-last-run-'));
+    tempRoots.push(dir);
+    expect((await previousFileDurations(path.join(dir, 'report.json'))).size).toBe(0);
+    expect((await previousFileDurations(reportFile('not json'))).size).toBe(0);
   });
 });

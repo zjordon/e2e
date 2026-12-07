@@ -4,7 +4,7 @@
  * Absent when running from source. Both preset tables read from here.
  */
 
-import { readJson } from '../../internal/package-version.ts';
+import { readJson } from '@e2e-dev/core/lib/internal/package-version';
 
 const SIBLING_VERSIONS = readJson(import.meta.url, './sibling-versions.json') as Readonly<Record<string, string>> | undefined;
 
@@ -29,5 +29,11 @@ export function dependencyRange(version: string | undefined): string {
 /** The range init writes for a sibling `@e2e-dev/*` package released alongside this runner. */
 export function siblingDependency(name: string): Readonly<Record<string, string>> {
   return { [name]: dependencyRange(SIBLING_VERSIONS?.[name]) };
+}
+
+/** The range for a sibling the build recorded a version for; undefined for any other package, or from source. */
+export function recordedSiblingRange(name: string): string | undefined {
+  const version = SIBLING_VERSIONS?.[name];
+  return version === undefined ? undefined : dependencyRange(version);
 }
 

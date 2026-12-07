@@ -59,6 +59,8 @@ export interface OAuthProvider<Credentials extends OAuthCredentials = OAuthCrede
    * publishes no list.
    */
   models?(fetch: FetchFunction): Promise<SubscriptionModel[]>;
+  /** The variable whose API key the provider's calls and model list read in place of the stored login. */
+  readonly apiKeyEnv?: string;
 }
 
 /** One model a subscription serves: the id a config passes to the constructor, and how the vendor describes it. */
@@ -78,6 +80,17 @@ export interface CredentialStore {
   get(providerId: string): Promise<OAuthCredentials | undefined>;
   set(providerId: string, credentials: OAuthCredentials): Promise<void>;
   remove(providerId: string): Promise<void>;
+  /**
+   * Stores `next` only while the stored login is still `expected`; false
+   * when a login or logout replaced it meanwhile, which then stands.
+   */
+  replace(providerId: string, expected: OAuthCredentials, next: OAuthCredentials): Promise<boolean>;
   /** Every provider id with stored credentials. */
   list(): Promise<string[]>;
+  /**
+   * Runs `refresh` while no other process refreshes `providerId`'s login from
+   * this store, so a rotating refresh token is sent once however many workers
+   * need it.
+   */
+  exclusive<T>(providerId: string, refresh: () => Promise<T>): Promise<T>;
 }

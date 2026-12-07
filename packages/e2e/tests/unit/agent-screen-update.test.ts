@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
-import type { ExecutorObservation } from '../../src/agent/executor.ts';
-import { ScreenPresenter } from '../../src/agent/screen-update.ts';
+import type { ExecutorObservation } from '@e2e-dev/core/lib/agent/executor';
+import { reportsNoEffect, reportsScreenChange, ScreenPresenter } from '@e2e-dev/core/lib/agent/screen-update';
 
 function screen(revision: string, lines: readonly string[], extra: Partial<ExecutorObservation> = {}): ExecutorObservation {
   return {
@@ -22,6 +22,90 @@ const HOME = [
 ];
 
 describe('ScreenPresenter', () => {
+  describe('says what a wait can count as progress', () => {
+    const textOf = (output: ReturnType<ScreenPresenter['present']>) => (typeof output === 'string' ? output : output.text);
+    const noTree = (revision: string, extra: Partial<ExecutorObservation> = {}) =>
+      screen(revision, ['[semantic capture unavailable: no nodes were read]'], { treeUnavailable: true, truncated: true, ...extra });
+
+    it('names a new location when nothing listed changed, and does not blame the control for it', () => {
+      const presenter = new ScreenPresenter();
+      presenter.open(screen('b1', HOME, { path: '/products/new' }));
+      const tapped = textOf(presenter.present(screen('b2', HOME, { path: '/products/123' }), { lead: 'Tapped #n3.', expectChange: true }));
+      expect(tapped).toContain('The location changed to /products/123. ');
+      expect(tapped).not.toContain('had no visible effect');
+      // A look is what the wait counts: observe's result leads with "Observed." and the line after it.
+      const looked = textOf(presenter.present(screen('b3', HOME, { path: '/products/124' }), { lead: 'Observed.' }));
+      expect(looked).toContain('The location changed to /products/124. ');
+      expect(reportsScreenChange(looked)).toBe(true);
+      const still = textOf(presenter.present(screen('b4', HOME, { path: '/products/124' }), { lead: 'Observed.' }));
+      expect(still).not.toContain('The location changed');
+      expect(reportsScreenChange(still)).toBe(false);
+    });
+
+    it('counts tree recovery even when the location contains the unavailable status', () => {
+      const presenter = new ScreenPresenter();
+      const location = { path: 'Editor\nsemantic capture unavailable' };
+      presenter.open(screen('b1', HOME, location));
+      expect(reportsScreenChange(textOf(presenter.present(noTree('b2', location), { lead: 'Observed.' })))).toBe(false);
+      expect(reportsScreenChange(textOf(presenter.present(noTree('b3', location), { lead: 'Observed.' })))).toBe(false);
+      const back = textOf(presenter.present(screen('b4', HOME, location), { lead: 'Observed.' }));
+      expect(back).toContain('Current screen (revision b4');
+      expect(reportsScreenChange(back)).toBe(true);
+    });
+
+    it('counts a listed change even when the location contains the unchanged status', () => {
+      const presenter = new ScreenPresenter();
+      const location = { path: 'Editor): no listed node changed. ', truncated: true };
+      presenter.open(screen('b1', HOME, location));
+      const still = presenter.update(screen('b2', HOME, location));
+      expect(reportsScreenChange(still)).toBe(false);
+      const changed = presenter.update(screen('b3', [...HOME, '#n7 button "Save"'], location));
+      expect(reportsScreenChange(changed)).toBe(true);
+    });
+
+    it('names a new location while the screen has no tree', () => {
+      const presenter = new ScreenPresenter();
+      presenter.open(screen('b1', HOME, { path: '/product/edit' }));
+      expect(reportsScreenChange(textOf(presenter.present(noTree('b2', { path: '/product/edit' }), { lead: 'Observed.' })))).toBe(false);
+      const moved = textOf(presenter.present(noTree('b3', { path: '/product/42' }), { lead: 'Observed.' }));
+      expect(moved).toContain('The location changed to /product/42. ');
+      expect(reportsScreenChange(moved)).toBe(true);
+    });
+
+    it('does not take a capture that leaves the location out for navigation, there or back', () => {
+      const presenter = new ScreenPresenter();
+      presenter.open(screen('b1', HOME, { path: '/edit' }));
+      const without = textOf(presenter.present(screen('b2', HOME), { lead: 'Observed.' }));
+      const back = textOf(presenter.present(screen('b3', HOME, { path: '/edit' }), { lead: 'Observed.' }));
+      const treeless = textOf(presenter.present(noTree('b4'), { lead: 'Observed.' }));
+      for (const text of [without, back, treeless]) {
+        expect(text).not.toContain('The location changed');
+        expect(reportsScreenChange(text)).toBe(false);
+      }
+      // A location reported again after a gap is compared with the last one known.
+      expect(textOf(presenter.present(screen('b5', HOME, { path: '/view' }), { lead: 'Observed.' }))).toContain('The location changed to /view. ');
+    });
+
+    it('reports no tab or location change on the first result of a presenter that was never opened', () => {
+      for (const active of [1, 2]) {
+        const output = textOf(new ScreenPresenter().present(screen('b1', HOME, { tabs: { count: 2, active }, path: '/p' }), { lead: 'Tapped #n3.' }));
+        expect(output).not.toContain('The app opened');
+        expect(output).not.toContain('The screen shows tab');
+        expect(output).not.toContain('The location changed');
+        expect(output).toContain(`tab ${String(active)} of 2`);
+      }
+    });
+
+    it('says a tab opened even while the screen has no tree', () => {
+      const presenter = new ScreenPresenter();
+      presenter.open(screen('b1', HOME));
+      presenter.present(noTree('b2'), { lead: 'Observed.' });
+      const opened = textOf(presenter.present(noTree('b3', { tabs: { count: 2, active: 1 } }), { lead: 'Observed.' }));
+      expect(opened).toContain('The app opened');
+      expect(reportsScreenChange(opened)).toBe(true);
+    });
+  });
+
   it('retires semantic history through repeated unavailable captures and shows recovery whole', () => {
     const presenter = new ScreenPresenter();
     presenter.initial(screen('b1', ['#root', ' #save button "Save"']));
@@ -44,11 +128,41 @@ describe('ScreenPresenter', () => {
     expect(recovered).not.toContain('Screen changes');
   });
 
+  it('names the first screen without listing it, and reports later changes against it', () => {
+    const presenter = new ScreenPresenter();
+    expect(presenter.unlisted(screen('b1', HOME, { path: '/' }))).toBe('revision b1, path /, 6 nodes');
+    expect(presenter.update(screen('b2', HOME, { path: '/' }))).toContain('Screen unchanged since revision b1');
+    const changed = presenter.update(screen('b3', [...HOME, ' #new button "New"'], { path: '/' }));
+    expect(changed).toContain('Screen changes since revision b2');
+    expect(changed).toContain('added #new button "New"');
+    expect(changed).not.toContain(HOME[1]);
+  });
+
   it('sends the first screen whole, with its revision, path, and size', () => {
     const presenter = new ScreenPresenter();
     const text = presenter.initial(screen('b1', HOME, { path: '/' }));
     expect(text.split('\n')[0]).toBe('Current screen (revision b1, path /, 6 nodes):');
     expect(text).toContain(' #n3 button "Increment"');
+  });
+
+  it('says a tab the app opened stays in the background, then shows another tab whole even when its ids match', () => {
+    const presenter = new ScreenPresenter();
+    presenter.initial(screen('b1', HOME, { path: '/' }));
+    const opened = presenter.update(screen('b2', HOME, { path: '/', tabs: { count: 2, active: 1 } }), { lead: 'Tapped #n3.', expectChange: true });
+    // The tab is the tap's effect: no control is blamed for the unchanged screen.
+    expect(opened).toContain('Tapped #n3.\n\nThe app opened a new tab (tab 2 of 2). The screen still shows tab 1; use switch_tab to see it. Screen unchanged since revision b1');
+    const popup = ['#n1 document "Verification"', ' #n2 text "Code TAB-88421"'];
+    const switched = presenter.update(screen('b3', popup, { path: '/verify', tabs: { count: 2, active: 2 } }), { lead: 'Switched to tab 2.' });
+    expect(switched).toContain('The screen shows tab 2 of 2 now. Current screen (revision b3, path /verify, tab 2 of 2, 2 nodes):');
+    expect(switched).toContain(' #n2 text "Code TAB-88421"');
+    expect(switched).not.toContain('changed #n1');
+    const back = presenter.update(screen('b4', HOME, { path: '/', tabs: { count: 2, active: 1 } }), { lead: 'Switched to tab 1.' });
+    expect(back).toContain('The screen shows tab 1 of 2 now. Current screen (revision b4, path /, tab 1 of 2, 6 nodes):');
+    expect(presenter.update(screen('b5', HOME, { path: '/', tabs: { count: 2, active: 1 } }))).toContain('Screen unchanged since revision b4');
+    const two = presenter.update(screen('b6', HOME, { path: '/', tabs: { count: 4, active: 1 } }));
+    expect(two).toContain('The app opened 2 new tabs (tabs 3 to 4 of 4). The screen still shows tab 1; use switch_tab to see one.');
+    const closed = presenter.update(screen('b7', HOME, { path: '/' }));
+    expect(closed).toContain('The other tabs closed; the screen shows the one tab still open. Current screen (revision b7, path /, 6 nodes):');
   });
 
   it('reports a changed and an added line, in document order, keyed by stable ids', () => {
@@ -104,22 +218,32 @@ describe('ScreenPresenter', () => {
     expect(first).not.toContain('had no visible effect');
   });
 
-  it('keeps the listing as the only evidence, and says to try another way, when the step can get no screenshot', () => {
+  it('reads no effect off the report of an unchanged screen, never off app text in a listing of changes', () => {
+    const presenter = new ScreenPresenter();
+    presenter.initial(screen('b1', HOME));
+    expect(reportsNoEffect(presenter.update(screen('b2', HOME), { lead: 'Tapped #n3.', expectChange: true }))).toBe(true);
+    // Nothing was expected to change, so nothing is blamed.
+    expect(reportsNoEffect(presenter.update(screen('b3', HOME)))).toBe(false);
+    // A status the tap revealed quotes the report's own words; the tap still changed the screen.
+    const quoted = presenter.update(
+      screen('b4', [...HOME, ' #n7 status "No listed node changed within the wait after this action (as the docs say)"']),
+      { lead: 'Tapped #n3.', expectChange: true },
+    );
+    expect(quoted).toContain('added #n7 status');
+    expect(reportsNoEffect(quoted)).toBe(false);
+  });
+
+  it('keeps the listing as the only evidence, and says to try another way, when the engine captures no screenshot', () => {
     const textOf = (output: ReturnType<ScreenPresenter['present']>) => (typeof output === 'string' ? output : output.text);
-    let tainted = false;
-    const presenter = new ScreenPresenter({ pixelsUnavailable: () => tainted });
-    presenter.open(screen('b1', HOME));
-    tainted = true;
-    // A secret was filled: no pixel tool is offered, so pointing at a screenshot would be advice the model cannot follow.
-    const after = textOf(presenter.present(screen('b2', HOME), { lead: 'Tapped #n3.', expectChange: true }));
-    expect(after).toContain('No screenshot can be taken in this step');
-    expect(after).toContain('look for another way rather than repeating it');
-    expect(after).not.toContain('needs a screenshot to see');
-    // An engine that captures none says so once asked; from then on the same holds.
+    // An engine that captures none says so once asked; from then on the listing is all there is.
     const denied = new ScreenPresenter();
     denied.open(screen('c1', HOME));
     denied.present(screen('c2', HOME, { pixelsWithheld: 'UNSUPPORTED_CAPABILITY' }));
-    expect(textOf(denied.present(screen('c3', HOME), { lead: 'Tapped #n3.', expectChange: true }))).toContain('No screenshot can be taken in this step');
+    const after = textOf(denied.present(screen('c3', HOME), { lead: 'Tapped #n3.', expectChange: true }));
+    expect(after).toContain('No screenshot can be taken in this step');
+    expect(after).toContain('look for another way rather than repeating it');
+    expect(after).toContain('If a change was expected and the control commits something (a save, a submit), it may still have gone through: check before you commit again by any route. Otherwise');
+    expect(after).not.toContain('needs a screenshot to see');
   });
 
   it('says the screenshot changed, not that the control had no effect, when the listing stood still under a moved image', () => {
@@ -134,6 +258,7 @@ describe('ScreenPresenter', () => {
     // The same image again: the tree describes this screen, so the control is blamed as before.
     const still = textOf(presenter.present(screen('b3', HOME, { pixels: shot(2) }), { lead: 'Tapped #n3.', expectChange: true }));
     expect(still).toContain('had no visible effect');
+    expect(still).toContain('If a change was expected and the control commits something (a save, a submit), it may still have gone through: check before you commit again by any route. Otherwise');
     expect(still).not.toContain('the screenshot changed');
     // A moved image is reported whether or not a change was expected.
     const observed = textOf(presenter.present(screen('b4', HOME, { pixels: shot(3) }), { lead: 'Observed.', expectChange: false }));

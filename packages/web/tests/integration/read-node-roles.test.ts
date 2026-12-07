@@ -1,10 +1,11 @@
 /** The real reader maps explicit ARIA roles, implicit HTML semantics, and contenteditable hosts onto the vocabulary. */
 
-import { chromium, type Browser, type ElementHandle, type Page } from 'playwright-core';
+import { chromium, type Browser, type Page } from 'playwright-core';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import type { SemanticNode } from 'e2e/engine';
+import type { SemanticNode } from '@e2e-dev/core/engine';
 import { captureDocument } from '../../src/observation.ts';
 import { CLOSED_SHADOW_ROOTS_INIT_SCRIPT } from '../../src/closed-shadow.ts';
+import { Published } from '../helpers/published.ts';
 
 let browser: Browser;
 let page: Page;
@@ -21,18 +22,18 @@ afterAll(async () => {
 /** One observation of the page through the same capture the engine uses. */
 async function capture() {
   let nextId = 1;
-  const published = new Map<string, ElementHandle<Element>>();
+  const published = new Published();
   const captured = await captureDocument(
     {
       testIdAttribute: 'data-testid',
       site: undefined,
       reserveIds: (count) => { const first = nextId; nextId += count; return first; },
-      commit: (id, element) => { published.set(id, element); },
+      commit: published.commit,
     },
     page,
     { framePath: [], budget: 200, deadline: Date.now() + 10_000, signal: new AbortController().signal },
   );
-  await Promise.all([...published.values()].map((element) => element.dispose()));
+  published.dispose();
   return captured;
 }
 
@@ -58,6 +59,27 @@ const PIXEL = 'data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAAAAAAALAAAAAA
 const EMPTY_BOXES = '[data-testid]:empty { min-width: 1px; min-height: 1px }';
 
 describe('role mapping', () => {
+  it('uses the first recognized role token and falls back to native semantics', async () => {
+    await page.setContent(`
+      <button role="unknown button" data-testid="fallback">Save</button>
+      <button role="unknown widget" data-testid="native">Submit</button>
+      <a href="/next" role="unknown button link" data-testid="first">Continue</a>
+      <div role="unknown img" aria-label="Chart" data-testid="image" style="width:10px;height:10px"></div>
+      <div role="unknown\u00a0button" aria-label="Not a role" data-testid="nbsp" style="width:10px;height:10px"></div>
+      <table role="unknown grid"><tr><td data-testid="grid-cell">Cell</td></tr></table>
+    `);
+    const nodes = await rolesByTestId();
+    expect(nodes.get('fallback')).toMatchObject({ role: 'button', name: 'Save' });
+    expect(nodes.get('native')).toMatchObject({ role: 'button', name: 'Submit' });
+    expect(nodes.get('first')).toMatchObject({ role: 'button', name: 'Continue' });
+    expect(nodes.get('image')).toMatchObject({ role: 'image', name: 'Chart' });
+    expect(nodes.get('grid-cell')).toMatchObject({ role: 'gridcell', name: 'Cell' });
+    expect(nodes.has('nbsp')).toBe(true);
+    expect(nodes.get('nbsp')?.role).toBeUndefined();
+    expect(await page.getByRole('button').allTextContents()).toEqual(['Save', 'Submit', 'Continue']);
+    expect(await page.getByRole('gridcell').allTextContents()).toEqual(['Cell']);
+  });
+
   it.each(['open', 'closed'] as const)('scopes nested shadow landmarks to their outer article (%s)', async (mode) => {
     await page.setContent('<article><div id="card"></div></article><div id="page"></div>');
     await page.evaluate(CLOSED_SHADOW_ROOTS_INIT_SCRIPT);
@@ -144,6 +166,120 @@ describe('role mapping', () => {
     expect(await page.getByRole('img').evaluateAll((els) => els.map((el) => el.getAttribute('data-testid'))))
       .toEqual(['bare', 'titled', 'labelled']);
     expect(await page.getByRole('img', { name: 'Close', exact: true }).getAttribute('data-testid')).toBe('titled');
+  });
+
+  it('ignores a presentational role a focusable control or a global ARIA attribute contradicts, as getByRole does', async () => {
+    await page.setContent(`
+      <style>${EMPTY_BOXES}</style>
+      <button role="none" data-testid="button">Delete</button>
+      <a href="/home" role="presentation" data-testid="link">Home</a>
+      <div role="presentation" aria-label="Toolbar" data-testid="named"></div>
+      <div role="presentation" aria-checked="true" data-testid="state">Decorative state</div>
+      <p role="none" aria-label="Lead" data-testid="paragraph">Lead</p>
+      <img src="${PIXEL}" alt="" tabindex="0" data-testid="focusable">
+      <img src="${PIXEL}" alt="" aria-label="Named decoration" data-testid="aria">
+      <img src="${PIXEL}" alt="" title="Titled decoration" data-testid="titled">
+      <img src="${PIXEL}" alt="" aria-checked="true" data-testid="scoped">
+      <img src="${PIXEL}" alt="" data-testid="decorative">
+      <h2 role="none" tabindex="0junk" data-testid="junk">Junk</h2>
+      <h2 role="none" tabindex="&#160;0" data-testid="nbsp">Nbsp</h2>
+      <h2 role="none" tabindex="-1" data-testid="negative">Negative</h2>
+      <button role="none" disabled data-testid="disabled">Disabled</button>
+      <fieldset disabled><button role="none" data-testid="in-fieldset">In fieldset</button></fieldset>
+    `);
+    const nodes = await rolesByTestId();
+    expect(nodes.get('button')).toMatchObject({ role: 'button', name: 'Delete' });
+    expect(nodes.get('link')).toMatchObject({ role: 'link', name: 'Home' });
+    expect(nodes.get('named')?.role).not.toBe('presentation');
+    expect(nodes.get('state')?.role).toBe('presentation');
+    expect(nodes.get('paragraph')?.role).toBe('none');
+    expect(nodes.get('focusable')?.role).toBe('image');
+    expect(nodes.get('aria')?.role).toBe('image');
+    expect(nodes.get('titled')?.role).toBe('image');
+    expect(nodes.get('scoped')?.role).toBe('presentation');
+    expect(nodes.get('decorative')?.role).toBe('presentation');
+    expect(nodes.get('junk')?.role).toBe('none');
+    expect(nodes.get('nbsp')?.role).toBe('heading');
+    expect(nodes.get('negative')?.role).toBe('heading');
+    expect(nodes.get('disabled')?.role).toBe('none');
+    expect(nodes.get('in-fieldset')?.role).toBe('none');
+    const testIds = (role: 'button' | 'heading' | 'img') =>
+      page.getByRole(role).evaluateAll((els) => els.map((el) => el.getAttribute('data-testid')));
+    expect(await testIds('heading')).toEqual(['nbsp', 'negative']);
+    expect(await testIds('img')).toEqual(['focusable', 'aria', 'titled']);
+    expect(await testIds('button')).toEqual(['button']);
+  });
+
+  it('drops the roles of rows, cells, and list items under a presentational table or list, as getByRole does', async () => {
+    await page.setContent(`
+      <table role="presentation"><tbody data-testid="body"><tr data-testid="row"><td data-testid="cell">Billing</td><th data-testid="header">Head</th></tr></tbody></table>
+      <table role="none"><tr data-testid="bare-row"><td data-testid="bare-cell">Free</td></tr></table>
+      <table role="presentation"><thead data-testid="head"><tr data-testid="head-row"><th>Item</th><th>Price</th></tr></thead><tfoot data-testid="foot"><tr data-testid="foot-row"><td>Total</td><td>9</td></tr></tfoot></table>
+      <table><tbody role="presentation" data-testid="plain-body"><tr data-testid="plain-row"><td data-testid="plain-cell">Plain</td></tr></tbody></table>
+      <table role="presentation"><tr role="row" data-testid="explicit-row"><td data-testid="under-explicit-row">Explicit</td></tr></table>
+      <table role="presentation" aria-label="Named"><tr data-testid="named-row"><td>Named</td></tr></table>
+      <table role="presentation" aria-live="polite"><tr data-testid="conflict-row"><td data-testid="conflict-cell">Live</td></tr></table>
+      <table role="none" tabindex="0"><tr data-testid="focusable-row"><td>Focusable</td></tr></table>
+      <ul role="none"><li data-testid="item">Home</li><li role="listitem" data-testid="explicit-item">Docs</li></ul>
+      <ol role="presentation"><li data-testid="step">Step<ul><li data-testid="nested">Nested</li></ul></li></ol>
+      <div role="presentation"><li data-testid="stray">Stray</li></div>
+      <table role="presentation"><tr data-testid="lone-row"><th data-testid="lone-header">Only</th></tr></table>
+      <table role="none" aria-label="Labelled"><tr data-testid="labelled-row"><td data-testid="labelled-cell">Labelled</td></tr></table>
+    `);
+    const nodes = await rolesByTestId();
+    const roles = Object.fromEntries([...nodes].map(([testId, node]) => [testId, node.role]));
+    expect(roles).toEqual({
+      body: 'presentation',
+      row: 'presentation',
+      cell: 'presentation',
+      header: 'presentation',
+      'bare-row': 'none',
+      'bare-cell': 'none',
+      head: 'presentation',
+      'head-row': 'presentation',
+      foot: 'presentation',
+      'foot-row': 'presentation',
+      'plain-body': 'presentation',
+      'plain-row': 'presentation',
+      'plain-cell': 'presentation',
+      'explicit-row': 'row',
+      'under-explicit-row': 'presentation',
+      'named-row': 'presentation',
+      'conflict-row': 'row',
+      'conflict-cell': 'cell',
+      'focusable-row': 'row',
+      item: 'none',
+      'explicit-item': 'listitem',
+      step: 'presentation',
+      nested: 'listitem',
+      stray: 'listitem',
+      'lone-row': 'presentation',
+      'lone-header': undefined,
+      'labelled-row': 'row',
+      'labelled-cell': 'cell',
+    });
+    const testIds = (role: 'rowgroup' | 'row' | 'cell' | 'columnheader' | 'rowheader' | 'listitem') =>
+      page.getByRole(role).evaluateAll((els) => els.map((el) => el.getAttribute('data-testid')));
+    expect(await testIds('rowgroup')).toEqual([null, null, null]);
+    expect(await testIds('row')).toEqual(['explicit-row', 'conflict-row', 'focusable-row', 'labelled-row']);
+    expect(await testIds('cell')).toEqual(['conflict-cell', null, 'labelled-cell']);
+    expect(await testIds('columnheader')).toEqual([]);
+    expect(await testIds('rowheader')).toEqual([]);
+    expect(await testIds('listitem')).toEqual(['explicit-item', 'nested', 'stray']);
+  });
+
+  it('applies a presentational role inside an editing host, where only the host is focusable', async () => {
+    await page.setContent(`
+      <div contenteditable aria-label="Editor" data-testid="editor">
+        <h2 role="presentation" data-testid="editor-heading">Title</h2>
+        <img alt="" src="${PIXEL}" data-testid="editor-image">
+      </div>
+    `);
+    const nodes = await rolesByTestId();
+    expect(nodes.get('editor')).toMatchObject({ role: 'textbox', name: 'Editor' });
+    expect(nodes.get('editor-heading')?.role).toBe('presentation');
+    expect(nodes.get('editor-image')?.role).toBe('presentation');
+    expect(await page.getByRole('heading').count()).toBe(0);
   });
 
   it('passes the composite widget roles through from role attributes and names their items from content', async () => {

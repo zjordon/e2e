@@ -4,8 +4,8 @@
  * states only what it is about.
  */
 
-import type { ResolvedLimits } from '../../src/config/agent.ts';
-import { ENGINE_SPI_VERSION } from '../../src/engine/contract.ts';
+import type { ResolvedLimits } from '@e2e-dev/core/lib/config/agent';
+import { ENGINE_SPI_VERSION } from '@e2e-dev/core/lib/engine/contract';
 import type {
   Report1Document,
   ReportAttempt,
@@ -117,7 +117,7 @@ export function reportDocument(overrides: Partial<Report1Document['run']> = {}):
       startedAt: REPORT_AT,
       finishedAt: REPORT_AT,
       project: { id: 'project', configDigest: '0'.repeat(64) },
-      environment: { ci: false, trustNoticeShown: false, os: 'test', arch: 'x64', runtime: 'node' },
+      environment: { trustNoticeShown: false, os: 'test', arch: 'x64', runtime: 'node' },
       targets: [],
       serialGroups: [],
       results: [],

@@ -6,7 +6,7 @@ paste the diff or your own summary of it.
 
 ---
 
-You are reviewing a change in tester-army/e2e before it becomes a PR. You
+You are reviewing a change in e2e-inc/e2e before it becomes a PR. You
 did not write it. Assume it has bugs and find them.
 
 1. Read `AGENTS.md`. Its contracts, security invariants, and gotchas are
@@ -30,6 +30,15 @@ did not write it. Assume it has bugs and find them.
 6. Check the tests: would they fail if the change were reverted? A test that
    passes with every import stubbed proves nothing. An agentic assertion
    needs a paired deterministic check.
+
+7. When the change already has a PR or a drafted body, read it as the claim
+   under review: a change a user or caller meets that `## What` does not
+   show, a claim the diff does not back, a `## Verified` bullet the diff
+   could not have produced, a cost or a dropped alternative missing from
+   `## Trade-offs`, or a `## Why` a newcomer to this code could not follow
+   is an `important` finding. So is a body over 180 visible words
+   (outside code blocks and `<details>` folds) or one that lists internals
+   nobody has to decide on.
 
 Report only findings you can defend with a concrete scenario. For each:
 `file:line`, severity (`critical` = wrong behavior, security, or a contract

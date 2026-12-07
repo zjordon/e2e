@@ -1,6 +1,6 @@
 ---
 name: ship-pr
-description: Take finished work in tester-army/e2e to a PR a human can review without fighting CI or bots - checks, verification against the built packages, a fresh-context self-review, the PR itself, then babysitting to the Ready for Human Review label. Use whenever you are asked to open, create, ship, or submit a PR, or when implementation is done and the next step is review.
+description: Take finished work in e2e-inc/e2e to a PR a human can review without fighting CI or bots - checks, verification against the built packages, a fresh-context self-review, the PR itself, then babysitting to the Ready for Human Review label. Use whenever you are asked to open, create, ship, or submit a PR, or when implementation is done and the next step is review.
 metadata:
   internal: true
 ---
@@ -20,8 +20,11 @@ of skipping it quietly.
 **Important:** first run the shortening pass from
 [authoring-docs](../authoring-docs/SKILL.md#important-shorten-every-page) on
 every guide page the change touches (`docs/**/*.mdx` outside
-`docs/reference/`), even for a one-paragraph edit. The checks below then
-catch an anchor the pass broke.
+`docs/reference/`), even for a one-paragraph edit. A reference page the
+change touches follows
+[authoring-docs, Reference pages](../authoring-docs/SKILL.md#reference-pages)
+instead: `## Reference` first, minimal summary tables, every fact kept. The
+checks below then catch an anchor either pass broke.
 
 Run what CI runs for what you touched, and fix everything:
 
@@ -34,7 +37,10 @@ pnpm test:web-benchmark       # when the runner, web engine, or benchmark change
 
 Then the repo rules `pnpm check` cannot see (`AGENTS.md`, "Contracts"):
 
-- A user-visible change to a published package adds a `.changeset/` entry.
+- A user-visible change to a published package adds a `.changeset/` entry,
+  bumped `patch` on `0.x` even for a feature. `minor` only when the change is
+  breaking (summary opens `**Breaking:**`) or the maintainer calls a big
+  release (`**Release:**`).
 - Behavior changes update the matching `docs/**/*.mdx` page in the same
   change, "not implemented yet" callouts included, and `skills/e2e/` when it
   describes the changed surface.
@@ -42,6 +48,11 @@ Then the repo rules `pnpm check` cannot see (`AGENTS.md`, "Contracts"):
   `packages/e2e/tests/types/sdk-types.ts`; a wire change edits the schema,
   both fixtures, and the producer together.
 - A new build input or benchmark dependency goes into `.github/filters.yml`.
+- A new integration, CI service, or migration guide gets the vendor's logo
+  on every card that links to it, never a Font Awesome placeholder, and a
+  card on its section's overview
+  ([authoring-docs, Vendor logos](../authoring-docs/SKILL.md#vendor-logos)).
+  A package PR needs this as much as a docs PR.
 
 ## 2. Verify
 
@@ -49,6 +60,13 @@ Prove the change with the [verify](../verify/SKILL.md) skill on the surface
 it touches: the built CLI on the testbed or a benchmark, the MCP server, a
 scratch project for `init`, or the docs site. Bug fixes capture main against
 the branch. Keep the output and any video for the PR.
+
+Capture the evidence `## Verified` will need while the builds are warm
+([writing-pr](../writing-pr/SKILL.md) has the table): the
+`pnpm bench:ab` output for a perf claim or a runner, agent, or engine change,
+and a `pnpm record:terminal` recording, main beside the branch, when the
+terminal output or UI changes. Keep each command you ran and its output:
+they go into the `Commands and output` fold.
 
 ## 3. Self-review in a fresh context
 
@@ -67,11 +85,24 @@ prompt yourself, and say so in the handoff.
 - Branch off an up-to-date `origin/main`. Commits follow Conventional
   Commits.
 - Title and body with the [writing-pr](../writing-pr/SKILL.md) skill. The
-  body carries the verification evidence from step 2.
+  body is the context a reviewer cannot get from the diff: why the change
+  exists, what it does to the public API and to existing users, and the
+  trade-offs you took. The flow, the file paths, and the commands from
+  step 2 go in folds. You hold that context now and the reviewer never
+  will, so write `## Why` from what you learned while building, and
+  `## Trade-offs` when you weighed a real alternative or took on a cost. Before opening:
+  - every change a user or caller meets is under `## What`, visible or in
+    its fold, and the body claims nothing the diff does not do
+  - at most 180 visible words, three bullets per section
+  - the [unslop](../../../.claude/skills/unslop/SKILL.md) pass on the title
+    and body
+- For an e2e team member, the title ends with the Linear ticket id so the
+  merge closes the ticket: search Linear yourself when you have a Linear
+  tool, otherwise ask the user for it
+  ([writing-pr, Title](../writing-pr/SKILL.md#title)).
 - Open it ready, not draft:
   `gh pr create --base main --title ... --body-file <file> --attach <each screenshot and video>`
-  (`gh` 2.99+). The body must carry the `## Verified` section `writing-pr`
-  describes; fix a thin one with `gh pr edit --body-file <file> --attach ...`.
+  (`gh` 2.99+).
 - Multi-PR change: open every layer, each based on the one below, before
   babysitting.
 
@@ -80,13 +111,25 @@ prompt yourself, and say so in the handoff.
 Hand the PR to the [babysit](../babysit/SKILL.md) skill and run it to the
 end: green, threads handled, `Ready for Human Review` label. For a stack,
 babysit bottom-up; a layer is labeled only when it is ready on its own.
+On a PR from a fork the label comes from a `/ready` comment; babysit's
+"From a fork" section has the gates.
+
+## After it is open
+
+Any later push to the PR, from you or a later session, goes through
+[writing-pr, After every push to an open PR](../writing-pr/SKILL.md#after-every-push-to-an-open-pr):
+edit the description in place to match the change, never by appending,
+then babysit again, because the push removed the label.
 
 ## Handoff
 
 Reply to the human with:
 
 - the PR URL and its label state
-- how it was verified (surface, what you ran, what you saw, the media)
 - what you fixed from review, what you dismissed and why
 - anything left for them: escalated threads, parts you could not verify,
-  scope you declined
+  scope you declined, and any question you still have about the approach.
+  Open questions go here, not into the PR body
+
+The PR body already explains the change and how it was verified. Do not
+repeat either here.

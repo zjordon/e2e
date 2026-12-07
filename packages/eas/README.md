@@ -1,13 +1,13 @@
 # @e2e-dev/eas
 
-[EAS Simulators](https://expo.dev/services/simulators) for [`e2e`](https://www.npmjs.com/package/e2e):
-`mobile({ device: easSimulators() })` runs a mobile target on
+[Expo Simulators](https://expo.dev/services/simulators) for [`e2e`](https://www.npmjs.com/package/e2e):
+`mobile({ device: expoSimulators() })` runs a mobile target on
 Expo's hosted iOS simulators and Android emulators.
 
 ## Install
 
 ```bash
-npm install --save-dev @e2e-dev/eas
+npm install --save-dev e2e @e2e-dev/mobile @e2e-dev/eas
 ```
 
 ## Usage
@@ -15,15 +15,14 @@ npm install --save-dev @e2e-dev/eas
 ```ts title="e2e.config.ts"
 import type { E2EConfig } from 'e2e';
 import { mobile } from '@e2e-dev/mobile';
-import { easSimulators } from '@e2e-dev/eas';
+import { expoSimulators } from '@e2e-dev/eas';
 
 export default {
   targets: [
     {
       engine: mobile({
         platform: 'ios',
-        device: easSimulators({ buildId: process.env.EAS_BUILD_ID }),
-        videoTouches: false,
+        device: expoSimulators({ buildId: process.env.E2E_IOS_BUILD_ID }),
       }),
       app: { bundleId: 'com.example.app' },
     },
@@ -37,27 +36,30 @@ The sessions belong to the Expo project the app config beside
 `expo config` evaluates `app.config.ts`); `projectId` names another.
 It authenticates with `EXPO_TOKEN` from the run's environment, else with the
 session `eas login` stored, as eas-cli does. Each worker slot gets its own
-EAS Simulators session, started when the run starts and stopped when it ends,
-and the engine drives it through the agent-device daemon EAS runs beside it.
+Expo Simulators session, started when the run starts and stopped when it ends,
+and the engine drives it through the agent-device daemon Expo runs beside it.
 Tests start once every slot has a simulator.
 
-- `buildId` (or `applicationArchiveUrl`) has EAS install the app; without
-  it, `device.installApp()` uploads the target's `app.appPath` through the
-  daemon.
+- `buildId` (or `applicationArchiveUrl`) has Expo install the app; without
+  it, the provider uploads the target's `app.appPath` through the daemon
+  and installs it. `E2E_IOS_BUILD_ID` above is a variable you set to the build's ID.
+  Don't read `EAS_BUILD_ID`: in an Expo Workflows job, Expo sets it to the
+  ID of the running job. In a workflow job, set the variable from
+  `needs.<build job>.outputs.build_id`.
 - `device` picks the simulator.
-- `maxIdleTimeMinutes` (default 10) is how long EAS keeps a session no
+- `maxIdleTimeMinutes` (default 10) is how long Expo keeps a session no
   command reached, the backstop for a run that died.
 - `maxDurationMinutes` caps a session's life (40 minutes by default, 115 on
   a high-priority plan), so a run must fit in it.
-- `agentDeviceVersion` is the agent-device EAS starts, by default the one
-  `@e2e-dev/mobile` pins.
+- `agentDeviceVersion` is the agent-device Expo starts, by default the one
+  `@e2e-dev/mobile` reports for its client.
 - `tags` are added to the run's own.
 
-Set the engine's `videoTouches: false` for video: drawing touches into a
-recording on an EAS iOS simulator outlasts the attempt's cleanup. The package
+Leave the engine's `videoTouches` off for video: drawing touches into a
+recording on an Expo iOS simulator outlasts the attempt's cleanup. The package
 calls Expo's API with `fetch`, so there is no SDK to install.
 
-Full documentation lives at [e2e.tester.army/docs/integrations/eas](https://e2e.tester.army/docs/integrations/eas).
+Full documentation lives at [e2e.com/docs/integrations/eas](https://e2e.com/docs/integrations/eas).
 
 ## License
 

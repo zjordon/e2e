@@ -5,9 +5,12 @@
  * and `foregroundApp` says which app is in front.
  */
 
-import { expect, openScenario, test } from './fixtures.ts';
+import { BUILDS, expect, openScenario, test } from './fixtures.ts';
 
 const APP_ID = 'dev.e2e.benchmark';
+
+/** An app id no device has. */
+const MISSING_ID = 'dev.e2e.benchmark.missing';
 
 test.describe('device fixture', () => {
   test.beforeEach(async ({ app, device, screen }) => {
@@ -28,16 +31,23 @@ test.describe('device fixture', () => {
     await expect(scheme).toHaveText('scheme: light');
   });
 
-  test('setOrientation rotates the window the app measures', async ({ device, screen }) => {
+  test('setOrientation rotates the window and viewport dimensions', async ({ device, screen }) => {
     const orientation = screen.getByTestId('orientation');
     await expect(orientation).toHaveText('orientation: portrait');
+    const portrait = await device.viewport();
+    expect(Number.isFinite(portrait.width)).toBe(true);
+    expect(Number.isFinite(portrait.height)).toBe(true);
+    expect(portrait.width).toBeGreaterThan(0);
+    expect(portrait.height).toBeGreaterThan(portrait.width);
     try {
       await device.setOrientation('landscape-left');
       await expect(orientation).toHaveText('orientation: landscape');
+      expect(await device.viewport()).toEqual({ width: portrait.height, height: portrait.width });
     } finally {
       await device.setOrientation('portrait');
     }
     await expect(orientation).toHaveText('orientation: portrait');
+    expect(await device.viewport()).toEqual(portrait);
   });
 
   // Android 14 and later ship no shell command for the clipboard service, so
@@ -77,6 +87,17 @@ test.describe('device fixture', () => {
     await expect(screen.getByTestId('inventory-header')).toBeHidden();
   });
 
+  // closeApp ends agent-device's session, so what follows reaches this
+  // worker's device only by naming it. CI boots two iOS simulators, where a
+  // command that named none failed with "2 devices match this request equally".
+  test('closeApp leaves the next commands on the same device', async ({ app, device, platform, screen }) => {
+    await device.closeApp();
+    if (platform === 'ios') await device.clearKeychain();
+    await app.clearState();
+    expect((await device.foregroundApp()).bundleId).toBe(APP_ID);
+    await expect(screen.getByTestId('Login Form')).toBeVisible();
+  });
+
   // The reference promises APP_NOT_OPEN for a lost session.
   test('foregroundApp after closeApp reports the closed session as APP_NOT_OPEN', async ({ device }) => {
     await device.closeApp();
@@ -87,19 +108,75 @@ test.describe('device fixture', () => {
     expect(lost?.code).toBe('APP_NOT_OPEN');
   });
 
+  // The app routes `e2e-benchmark://<scenario-slug>` to that scenario
+  // (`linking` in src/App.tsx), so the link lands on Login Form's own fields
+  // and Control Inventory is no longer on screen. The iOS simulator can stop
+  // a custom-scheme link at an "Open in “e2e Benchmark”?" prompt (it did on
+  // a freshly booted one, not on the runs after), so the prompt is answered
+  // only while it shows.
+  test('openLink opens the scenario a deep link names', async ({ device, screen }) => {
+    await device.openLink('e2e-benchmark://login-form');
+    const prompt = screen.getByRole('button', 'Open');
+    const email = screen.getByTestId('email-input');
+    await expect
+      .poll(async () => {
+        if (await prompt.isVisible()) await prompt.tap();
+        return email.isVisible();
+      }, { timeout: 10_000 })
+      .toBe(true);
+    expect((await device.foregroundApp()).bundleId).toBe(APP_ID);
+    await expect(screen.getByTestId('inventory-header')).toBeHidden();
+  });
+
+  test('isAppInstalled finds the app under test and no app that is absent', async ({ device }) => {
+    expect(await device.isAppInstalled()).toBe(true);
+    expect(await device.isAppInstalled(APP_ID)).toBe(true);
+    expect(await device.isAppInstalled(MISSING_ID)).toBe(false);
+    expect(await device.uninstallApp(MISSING_ID)).toBe(false);
+  });
+
+  // Removing the app under test needs its build to put it back, which only a
+  // run that names one has (CI always does); the next test opens it fresh.
+  test('uninstallApp removes the app until installApp puts it back', async ({ device, platform, screen }) => {
+    test.skip(BUILDS[platform] === undefined, 'no build to reinstall the app from');
+    // The reinstall runs whatever fails, so the tests after this one still find the app.
+    try {
+      expect(await device.uninstallApp()).toBe(true);
+      expect(await device.isAppInstalled()).toBe(false);
+    } finally {
+      await device.installApp();
+    }
+    expect(await device.isAppInstalled()).toBe(true);
+    await device.openApp(APP_ID, { relaunch: true });
+    expect((await device.foregroundApp()).bundleId).toBe(APP_ID);
+    await expect(screen.getByTestId('Login Form')).toBeVisible();
+  });
+
   test('device.back pops the scenario', async ({ device, screen }) => {
     await device.back();
     await expect(screen.getByTestId('Control Inventory')).toBeVisible();
     await expect(screen.getByTestId('inventory-header')).toBeHidden();
   });
 
+  // The client is bound to this worker's session, so a raw call reads the
+  // screen this test is on, on the device the engine booted.
+  test('unstable_raw reaches the test session through the raw driver', async ({ device, platform }) => {
+    const { client, session, deviceId, deviceName } = device.unstable_raw;
+    expect(platform).toBe(device.unstable_raw.platform);
+    const own = (await client.sessions.list()).find((entry) => entry.name === session);
+    expect(own?.device).toMatchObject({ id: deviceId, name: deviceName });
+    const { nodes } = await client.capture.snapshot({});
+    expect(nodes.some((node) => node.identifier === 'inventory-header')).toBe(true);
+  });
+
   // The Device section prints what the device tells the app: the network
   // state (expo-network), a position read on demand (expo-location), and the
   // outcome of a biometric prompt (expo-local-authentication).
 
-  // Android only: on an iOS simulator agent-device's network settings paint
-  // the status bar's indicator and the app keeps its connection, so only the
-  // emulator, whose radios agent-device switches, shows the app a change.
+  // Android only: the engine refuses to take an iOS device offline
+  // (UNSUPPORTED_CAPABILITY), since agent-device's iOS network settings only
+  // paint the simulator's status bar and the app keeps its connection. The
+  // emulator's radios are the ones agent-device switches.
   // setNetwork switches Wi-Fi alone, and the emulator keeps a cellular link,
   // so Wi-Fi off hands the app over to cellular; only airplane mode cuts both.
   // A radio that comes back re-associates and validates before Android makes
@@ -188,5 +265,24 @@ test.describe('device fixture', () => {
     } finally {
       await device.enrollBiometrics('faceid', false);
     }
+  });
+
+  // A volume press brings up Android's volume panel over the app, and the
+  // tree reads its sliders. The second press lowers the level again (one step
+  // below where it started if it started at the top); no test reads it. The
+  // panel hides itself a few seconds later, before the next test taps.
+  test('pressButton shows the volume panel on Android', { platforms: ['android'] }, async ({ device, screen }) => {
+    const media = screen.getByRole('slider', { name: 'Media' });
+    await device.pressButton('volume-up');
+    await expect(media).toBeVisible();
+    await device.pressButton('volume-down');
+    await expect(media).toBeHidden({ timeout: 10_000 });
+  });
+
+  // XCUIDevice has no volume press on a simulator, so agent-device refuses
+  // before it sends anything.
+  test('pressButton is refused on an iOS simulator', { platforms: ['ios'] }, async ({ device }) => {
+    const refused = await device.pressButton('volume-up').then(() => undefined, (error: unknown) => error);
+    expect(refused).toHaveProperty('code', 'UNSUPPORTED_CAPABILITY');
   });
 });

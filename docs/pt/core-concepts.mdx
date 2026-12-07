@@ -1,0 +1,197 @@
+---
+title: Conceitos principais
+description: "Conheça os três tipos de passo de teste do e2e (objetivos do agente, asserções com IA e localizadores exatos), quando usar passos agênticos ou determinísticos e como combiná-los em um mesmo teste."
+"og:image": "https://e2e.com/docs/images/og/core-concepts.png?v=e4829aef06"
+"twitter:image": "https://e2e.com/docs/images/og/core-concepts.png?v=e4829aef06"
+---
+
+Um teste é feito de três tipos de passo, e você escolhe o quanto ele é
+agêntico. Um agente descobre as interações de um objetivo e julga uma
+asserção, e um localizador faz exatamente o que você escreveu.
+
+| Passo | API | Chama um modelo? |
+| --- | --- | --- |
+| [Objetivo](#goals) | `agent.act` | Sim, a menos que seja reproduzido do [cache](/cache) |
+| [Asserção](#assertions) | `agent.assert`, `agent.waitFor`, `agent.extract` | Sim |
+| [Localizador](#locators) | `screen` e `expect` | Não |
+
+Um teste pode ser totalmente determinístico: escrito só com localizadores, ele
+nunca chama um modelo e não precisa de chave de API. Ele também pode ser
+totalmente agêntico ou combinar os dois. Comece por qualquer um dos dois e mude
+um passo de cada vez.
+
+Um teste determinístico, sem chamada ao modelo:
+
+```ts title="tests/add-todo.e2e.ts"
+import { test, expect } from 'e2e';
+
+test('adds a todo', async ({ app, screen }) => {
+  await app.open('/todos');
+  await screen.getByLabel('New todo').fill('Buy milk');
+  await screen.getByRole('button', 'Add').tap();
+
+  await expect(screen.getByTestId('todo')).toHaveCount(1);
+  await expect(screen.getByText('Buy milk')).toBeVisible();
+});
+```
+
+O mesmo app, com passos do agente intercalados:
+
+```ts title="tests/todos.e2e.ts"
+import { describe, test, expect } from 'e2e';
+
+describe('todos', () => {
+  test('the Done filter shows only completed todos', async ({ app, agent, screen }) => {
+    await app.open('/todos');
+    await agent.act('add todos "Buy milk" and "Walk the dog"');
+    await agent.act('complete "Buy milk"');
+    await agent.waitFor('"Buy milk" is completed and "Walk the dog" is open');
+
+    await screen.getByRole('tab', 'Done').tap();
+
+    await expect(screen.getByTestId('todo')).toHaveCount(1);
+    await agent.assert('the only todo listed is "Buy milk"');
+  });
+});
+```
+
+Cada teste verifica um comportamento: prepare o estado inicial, aja rumo a um
+objetivo e depois faça asserções sobre o resultado. Sempre use `await` em toda
+chamada de `agent`, `screen` e `expect.poll`. Se um teste terminar com um
+passo ainda em andamento, o e2e faz o teste falhar.
+
+## Objetivos
+
+`agent.act` recebe uma instrução em linguagem natural, faz as interações
+necessárias para alcançar o objetivo e lança um erro se não conseguir. Você
+descreve o que o usuário quer, como aplicar um código de desconto, e o agente
+descobre quais controles usar:
+
+```ts
+await app.open('/checkout');
+await agent.act('apply the discount code SUMMER');
+```
+
+Use um objetivo quando mudanças na UI obrigarem você a atualizar seletores o
+tempo todo, ou quando um fluxo exigir muitas interações, mas for fácil de
+descrever em linguagem simples, como preencher e enviar um formulário. Mova
+um botão ou redesenhe o formulário, e o agente ainda realiza a intenção com o
+que está na tela. Os objetivos também permitem monitorar staging ou produção
+com dados reais, sem pré-carregar dados. Use uma conta de teste nesses
+ambientes, já que o modelo vê o que está na tela. Veja
+[Segurança](/security).
+
+Assim que uma verificação posterior no teste passa, o e2e grava as ações e
+[as reproduz](/cache) na próxima execução, sem chamada ao modelo. Quando a UI
+muda e uma gravação não corresponde mais, o agente
+[entra em ação para se adaptar](/self-healing).
+
+Comece com uma chamada para o comportamento em teste e use os nomes mostrados
+na tela. Quando o próximo passo precisar de um estado conhecido,
+[divida o fluxo](/agent-steps#split-a-long-flow-into-goals).
+Passe os dados de teste em `params`: um [`Secret`](/authentication) mantém
+uma senha longe do modelo, e [`unique()`](/cache#what-must-match) permite que
+um valor que muda a cada execução ainda seja reproduzido.
+
+## Asserções
+
+Uma asserção do agente julga a tela atual de forma independente. O modelo não
+vê os passos anteriores nem os resumos de `agent.act`.
+
+- **`agent.assert`** verifica a tela neste momento e falha se a afirmação for
+  falsa ou se não houver evidências suficientes.
+- **`agent.waitFor`** espera até que uma condição se torne verdadeira.
+- **`agent.extract`** lê dados estruturados da tela no formato de um schema,
+  como um objeto Zod.
+
+Use uma asserção do agente quando várias formulações ou layouts satisfariam o
+mesmo requisito, como uma mensagem de validação que explica o problema sem
+corresponder a uma única frase exata:
+
+```ts
+await agent.assert('the error message explains that an email address is required');
+```
+
+Faça a asserção sobre o significado e use um [localizador](#locators) quando
+as palavras exatas importarem. Para um gráfico ou um layout, passe
+[`vision: true`](/reference/agent#vision).
+[Como funcionam os passos do agente](/agent-steps) explica o que o modelo vê
+e quanto custa um passo.
+
+## Localizadores
+
+Localizadores apontam diretamente para controles conhecidos, sem chamada ao
+modelo. Use `screen` e `expect` quando você souber a interação exata ou o
+valor exato a verificar:
+
+```ts
+await screen.getByLabel('Discount code').fill('SUMMER');
+await screen.getByRole('button', 'Apply').tap();
+await expect(screen.getByRole('status')).toHaveText('10% off');
+```
+
+Use localizadores para mecânicas que são o próprio objeto do teste, como um
+envio vazio, um atalho de teclado ou o deslocamento de um arrasto, para
+testes de preparação que fazem login e para projetos que rodam sem um modelo.
+Use `expect` quando o resultado for um valor, uma contagem ou um estado
+exatos, ou quando uma mensagem precisar usar uma redação específica.
+
+Faça a consulta primeiro por papel e nome, depois por rótulo e, por último, por
+test id, para que o teste se refira a controles que o usuário reconhece. Uma
+ação ou asserção em um único elemento falha quando o localizador corresponde a
+vários, então restrinja-o com `.filter()`, `.first()` ou `.nth()`. `expect`
+tenta novamente até passar ou atingir o tempo limite. Veja a [referência de
+screen](/reference/screen) e a [referência de
+expect](/reference/expect#locator-matchers), e a [referência da engine
+web](/reference/web) para rotas, cookies, diálogos e downloads.
+
+## Combine-os
+
+Escolha ações e asserções de forma independente. Deixe o agente encontrar o
+caminho em uma UI que muda e depois verifique um valor exato com `expect`:
+
+```ts
+await agent.act('apply the discount code SUMMER');
+await expect(screen.getByRole('status')).toHaveText('10% off');
+```
+
+Ou preencha e envie um formulário com localizadores e depois use
+`agent.assert` para verificar se a mensagem de validação do formulário
+explica o problema.
+
+- **Um objetivo se adapta ao que você escreveu.** Uma instrução vaga pode
+  permitir um resultado que você não pretendia. Se um caminho específico
+  importa, nomeie-o no objetivo ou use localizadores para essas ações. Um
+  `expect` depois de `agent.act` detecta um objetivo que passou da maneira
+  errada.
+- **As chamadas ao modelo adicionam latência, custo e erros ocasionais.** O
+  [cache de replay](/cache) elimina a maior parte disso para `agent.act`,
+  enquanto as asserções do agente sempre rodam ao vivo.
+
+## Organize os testes
+
+Agrupe testes com `describe` e defina `tags`, `retries` ou `timeout` em um
+grupo ou em um teste. A [referência de test](/reference/test) mostra todas as
+opções.
+
+- **Comece perto da tela que você está testando.** Cada teste roda na sua
+  própria tentativa, então crie dados em uma [fixture](/fixtures), restaure
+  uma [sessão salva](/authentication), abra uma URL direta ou use um
+  [deep link](/mobile#the-device-fixture) no mobile.
+- **Compartilhe o que se repete.** Use uma `const` para um localizador
+  repetido, um hook ou uma fixture para a preparação e um
+  [page object](/page-object-model) para uma tela que vários testes controlam.
+- **Encadeie testes dependentes** com
+  [`{ serial: true }`](/reference/test#serial) em um `describe`. Eles rodam
+  em ordem em um único worker e fazem novas tentativas juntos.
+
+## Próximos passos
+
+<CardGroup cols={2}>
+  <Card title="Como funcionam os passos do agente" icon="list-check" href="/agent-steps">
+    Vereditos, códigos de saída e o que o modelo vê.
+  </Card>
+  <Card title="Testes com autocorreção" icon="bandage" href="/self-healing">
+    Veja como um agente se recupera quando um fluxo gravado muda.
+  </Card>
+</CardGroup>

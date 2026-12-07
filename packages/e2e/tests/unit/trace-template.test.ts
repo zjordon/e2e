@@ -1,8 +1,8 @@
 /** `unique()` params: slots in the key and the recording, filled from each call. */
 
 import { describe, expect, it } from 'vitest';
-import { validateParams } from '../../src/agent/act-validation.ts';
-import { paramsDigest } from '../../src/cache/identity.ts';
+import { validateParams } from '@e2e-dev/core/lib/agent/act-validation';
+import { paramsDigest } from '@e2e-dev/core/lib/cache/identity';
 import {
   expandText,
   expandTrace,
@@ -12,9 +12,9 @@ import {
   templateText,
   templateTrace,
   type ParamTemplate,
-} from '../../src/cache/template.ts';
-import type { ActionTrace } from '../../src/cache/trace.ts';
-import { unique } from '../../src/params.ts';
+} from '@e2e-dev/core/lib/cache/template';
+import type { ActionTrace } from '@e2e-dev/core/lib/cache/trace';
+import { unique } from '@e2e-dev/core/lib/params';
 
 const admin = { kind: 'secret', name: 'admin', purpose: 'password' } as const;
 
@@ -47,7 +47,7 @@ describe('unique() through validateParams', () => {
       qty: 2,
       owner: { email: unique('a@b.test'), tags: ['vip', unique('new-customer')] },
       'a/b': unique('slash'),
-    });
+    }, 'agent.act');
     expect(projected).toEqual({
       name: 'E2E abc Company',
       plan: 'pro',
@@ -104,6 +104,25 @@ describe('templateParams and the key', () => {
     // Marking is part of the shape: the same values, marked and unmarked, are two entries.
     expect(key('E2E abc', 'pro')).not.toBe(paramsDigest(templateParams({ name: 'E2E abc', plan: 'pro' }, [])));
   });
+
+  it('escapes | in templateParams pointers while leaving keys without | unchanged', () => {
+    expect(
+      templateParams(
+        { 'x|slug': 'Beta', 'a|b': { name: 'Nested' }, 'p%25q': 'Delta', name: 'Alpha' },
+        [
+          { pointer: '/x|slug', value: 'Beta' },
+          { pointer: paramPointer(paramPointer('', 'a|b'), 'name'), value: 'Nested' },
+          { pointer: '/p%25q', value: 'Delta' },
+          { pointer: '/name', value: 'Alpha' },
+        ],
+      ),
+    ).toEqual({
+      'x|slug': '{{param:/x~2slug}}',
+      'a|b': { name: '{{param:/a~2b/name}}' },
+      'p%25q': '{{param:/p%25q}}',
+      name: '{{param:/name}}',
+    });
+  });
 });
 
 describe('templateText and expandText', () => {
@@ -115,6 +134,66 @@ describe('templateText and expandText', () => {
     expect(expandText(templated, values([{ pointer: '/name', value: 'Grace' }, { pointer: '/full', value: 'Grace Hopper' }]))).toBe(
       'tap "Grace Hopper" then "Grace" in the Grace column',
     );
+  });
+
+  it('escapes | as ~2 in placeholder pointers so keys with |, ~2 and % round-trip alongside encoded short keys', () => {
+    const templates = [
+      { pointer: paramPointer('', 'x|slug'), value: 'Beta Original' },
+      { pointer: paramPointer('', 'x'), value: 'Alpha Original' },
+      { pointer: paramPointer('', 'a|b|uri'), value: 'Multi Pipe' },
+      { pointer: paramPointer('', 'x~2slug'), value: 'Literal Tilde Two' },
+      { pointer: paramPointer('', 'p%25q'), value: 'Percent Key' },
+      { pointer: paramPointer('', 'p%7Cq'), value: 'Encoded Pipe Key' },
+      { pointer: paramPointer('', 'p%q'), value: 'Short Percent' },
+      { pointer: paramPointer(paramPointer('', 'a|b'), 'name'), value: 'Nested Pipe' },
+    ];
+    const templated = templateText(
+      'type "Beta Original", "beta-original", "Alpha Original", "alpha-original", "Multi Pipe", "Literal Tilde Two", "Percent Key", "Encoded Pipe Key", "Short Percent", "Nested Pipe"',
+      templates,
+    );
+    expect(templated).toBe(
+      'type "{{param:/x~2slug}}", "{{param:/x~2slug|slug}}", "{{param:/x}}", "{{param:/x|slug}}", "{{param:/a~2b~2uri}}", "{{param:/x~02slug}}", "{{param:/p%25q}}", "{{param:/p%7Cq}}", "{{param:/p%q}}", "{{param:/a~2b/name}}"',
+    );
+    const next = [
+      { pointer: paramPointer('', 'x|slug'), value: 'Gamma Updated' },
+      { pointer: paramPointer('', 'x'), value: 'Delta Updated' },
+      { pointer: paramPointer('', 'a|b|uri'), value: 'Next Pipe' },
+      { pointer: paramPointer('', 'x~2slug'), value: 'Next Tilde Two' },
+      { pointer: paramPointer('', 'p%25q'), value: 'Next Percent Key' },
+      { pointer: paramPointer('', 'p%7Cq'), value: 'Next Encoded Pipe' },
+      { pointer: paramPointer('', 'p%q'), value: 'Next Short Percent' },
+      { pointer: paramPointer(paramPointer('', 'a|b'), 'name'), value: 'Next Nested Pipe' },
+    ];
+    expect(expandText(templated, values(next))).toBe(
+      'type "Gamma Updated", "gamma-updated", "Delta Updated", "delta-updated", "Next Pipe", "Next Tilde Two", "Next Percent Key", "Next Encoded Pipe", "Next Short Percent", "Next Nested Pipe"',
+    );
+  });
+
+  it.each([
+    ['x|}', 'x|'],
+    ['x}}tail', 'x'],
+    ['x}}}', 'x'],
+    ['x\ny', 'x'],
+    ['x\ry', 'x'],
+    ['x\u2028y', 'x'],
+    ['x\u2029y', 'x'],
+  ])('replays the current raw and encoded values for key %j', (key, sibling) => {
+    const params = (marked: string, neighbour: string) =>
+      validateParams({ [key]: unique(marked), [sibling]: unique(neighbour) }, 'agent.act').templates;
+    const recorded = templateText('Beta Original / beta-original / Alpha Original', params('Beta Original', 'Alpha Original'));
+    expect(expandText(recorded, values(params('Gamma Updated', 'Delta Updated')))).toBe('Gamma Updated / gamma-updated / Delta Updated');
+  });
+
+  it('keeps an ordinary internal brace and distinguishes a literal ~3 from an escaped brace', () => {
+    const params = { 'a}b': unique('Internal'), 'a~3': unique('Tilde'), 'a}': unique('Brace') };
+    const { projected, templates } = validateParams(params, 'agent.act');
+    expect(templateParams(projected, templates)).toEqual({ 'a}b': '{{param:/a}b}}', 'a~3': '{{param:/a~03}}', 'a}': '{{param:/a~3}}' });
+    expect(expandText(templateText('Brace / Tilde / Internal', templates), values(templates))).toBe('Brace / Tilde / Internal');
+  });
+
+  it('rejects inherited Object.prototype names as placeholder encodings', () => {
+    expect(expandText('{{param:/x|toString}}', values([{ pointer: '/x', value: 'Delta' }]))).toBeUndefined();
+    expect(expandText('{{param:/x|constructor}}', values([{ pointer: '/x', value: 'Delta' }]))).toBeUndefined();
   });
 
   it('refuses to expand a placeholder the current call did not mark', () => {
@@ -149,6 +228,28 @@ describe('templateTrace and expandTrace', () => {
     });
     expect(expandTrace(recorded, file('fixtures/run-2.json'))).toEqual(upload('fixtures/run-2.json'));
     expect(expandTrace(recorded, [])).toBeUndefined();
+  });
+
+  it('round-trips a trace when both x and x|slug are marked and x appears in slug form', () => {
+    const recorded = templateTrace(
+      {
+        ...trace('Beta Original'),
+        endPath: '/companies/alpha-original',
+        endAnchors: [{ role: 'heading', name: 'Beta Original' }],
+      },
+      [
+        { pointer: paramPointer('', 'x|slug'), value: 'Beta Original' },
+        { pointer: paramPointer('', 'x'), value: 'Alpha Original' },
+      ],
+    )!;
+    expect(recorded.endPath).toBe('/companies/{{param:/x|slug}}');
+    expect(recorded.endAnchors).toEqual([{ role: 'heading', name: '{{param:/x~2slug}}' }]);
+    const expanded = expandTrace(recorded, [
+      { pointer: paramPointer('', 'x|slug'), value: 'Gamma Updated' },
+      { pointer: paramPointer('', 'x'), value: 'Delta Updated' },
+    ]);
+    expect(expanded?.endPath).toBe('/companies/delta-updated');
+    expect(expanded?.endAnchors).toEqual([{ role: 'heading', name: 'Gamma Updated' }]);
   });
 
   it('templates inputs, descriptors, anchors, and action summaries, and expands them with another run\'s value', () => {
@@ -244,6 +345,15 @@ describe('templateTrace and expandTrace', () => {
     expect(expandText('/companies/{{param:/name|slug}}', values([{ pointer: '/name', value: "Ada's Shop & Co" }]))).toBe('/companies/ada-s-shop-co');
     // A value whose slug is empty has no slug spelling.
     expect(templateText('x -- y', [{ pointer: '/v', value: '--' }])).toBe('x {{param:/v}} y');
+  });
+
+  it('spells a multi-line value on one line, as the screen shows it, and fills it back the same way', () => {
+    const templates = [{ pointer: '/address', value: 'Ada Lovelace\n12 Example Street\nE2E 1' }];
+    expect(templateText('Saved: Ada Lovelace 12 Example Street E2E 1', templates)).toBe('Saved: {{param:/address|flat}}');
+    expect(templateText('Ada Lovelace\n12 Example Street\nE2E 1', templates)).toBe('{{param:/address}}');
+    // A textarea keeps `\r\n` as `\n`, so a value joined with `\r\n` shows on one line too.
+    expect(templateText('Saved: Ada Lovelace 12 Example Street E2E 1', [{ pointer: '/address', value: 'Ada Lovelace\r\n12 Example Street\r\nE2E 1' }])).toBe('Saved: {{param:/address|flat}}');
+    expect(expandText('Saved: {{param:/address|flat}}', values([{ pointer: '/address', value: ' Grace Hopper\n\n 7 Navy Way\tE2E 2 ' }]))).toBe('Saved: Grace Hopper 7 Navy Way E2E 2');
   });
 
   it('refuses a placeholder whose encoding it does not know', () => {

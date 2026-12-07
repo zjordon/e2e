@@ -15,6 +15,125 @@ Please read the [code of conduct](./CODE_OF_CONDUCT.md) before you post.
 Security issues go through [`SECURITY.md`](./SECURITY.md), not the issue
 tracker.
 
+## Issues
+
+- Questions and help requests go to [Discord](https://tester.army/discord),
+  not issues. Question issues are closed.
+- Bug reports need a link to a public repository or sandbox that reproduces
+  the bug, and the steps to run it. Reports without them are closed.
+- Feature requests need the proposed API, its upsides, and its downsides.
+
+## Pull requests
+
+The changes most likely to be accepted:
+
+- Bug fixes
+- Docs fixes
+- Engine and platform fixes (a browser, device, or OS that misbehaves)
+- Performance improvements
+- Community examples: a link to your own example repository on
+  [e2e.com/examples](https://e2e.com/examples), added to
+  [`examples/examples.json`](./examples/examples.json) as
+  [`examples/CONTRIBUTING.md`](./examples/CONTRIBUTING.md) describes
+
+New features, and changes to the public contract below, need agreement before
+any code. Open a feature request with the problem and the API you have in
+mind, and wait for a maintainer to agree before opening a PR. A feature PR
+nobody agreed to will likely be closed.
+
+If you want to work on an existing issue, comment on it first so nobody else
+picks it up.
+
+A bot checks every community PR:
+
+- The title is a [conventional commit](#commit-message-convention).
+- `fix`, `chore`, `test`, `perf`, `ci`, `build`, and `revert` PRs link an
+  existing issue: `Fixes #123` under `## Issue`. `feat`, `docs`, and
+  `refactor` PRs are exempt.
+- The description is filled in, and `## Verified` from the
+  [PR template](./.github/PULL_REQUEST_TEMPLATE.md) says how you checked it.
+
+A PR that fails the check gets the `needs:compliance` label and a comment
+listing what to fix. If it is still failing 72 hours later, it is closed.
+Once a day, community PRs open for more than a month with fewer than 2
+positive reactions (👍 ❤️ 🎉 🚀) and no maintainer approval are closed too.
+If one was closed by mistake, say so on the PR.
+
+A maintainer adds the `needs:maintainer-decision` label when a PR waits on
+them to accept its issue or set its direction, and comments on the PR with
+what is undecided. While the label is on, the month-old close skips the PR
+and it cannot get `Ready for Human Review`. The 72-hour close still applies:
+fix anything the check flagged. Then wait until a maintainer decides and
+removes the label.
+
+### Maintainer takeover
+
+A maintainer may finish a community PR themselves, for example when it is
+close to done and landing it is faster than another review round. They add the
+`maintainer takeover` label, and a comment on the PR names who took it over.
+From then on:
+
+- The maintainer owns the PR: review comments, failing checks, conflicts, and
+  the merge. You do not need to do anything else.
+- Do not push more commits to the branch. If you have something to add,
+  comment on the PR.
+- You keep the credit for the change.
+- The bot above no longer flags or closes the PR.
+
+If you would rather finish it yourself, say so on the PR and the maintainer
+removes the label.
+
+The PR description is the source of truth for the change. Reviewers read it
+before the diff, so it follows the template:
+
+- `## Why`: the problem that led to it, in plain words, for someone who
+  has not seen this code.
+- `## What`: new or changed API as a code sample, then what behaves
+  differently for existing users, one line each.
+- `## How it works`: one sentence with a `file:line` for a small fix, a
+  `<details>` fold for more.
+- `## Verified`: what you saw when you ran it, in up to three bullets, with
+  the commands and output in a fold; `main` beside your branch for a fix;
+  the `pnpm bench:ab` output for a speedup or a runner, agent, or engine
+  change; a `pnpm record:terminal`
+  recording when the terminal output or UI changes.
+
+Keep it to at most 180 words outside code and folds, and do not list what the
+diff touches.
+
+Keep it true to the latest commit: when a push changes the behavior, the
+scope, or a number, edit the description too.
+
+Keep PRs small, and write the description yourself, briefly. Long
+AI-generated descriptions may be ignored. If you can't explain the change in
+a few lines per section, the PR is probably too big.
+
+### Ready for Human Review
+
+Maintainers review PRs that carry the `Ready for Human Review` label. It says
+that everything a machine can check is done, so a person only spends time on
+judgment. Whether you or a coding agent drives the PR, the steps are the same.
+
+Contributors cannot add labels. When the PR is ready, its author comments
+exactly `/ready`, alone in the comment. A workflow adds the label, or replies
+with what is missing, when all of these hold:
+
+- No merge conflict, not a draft, and no `needs:compliance` or
+  `needs:maintainer-decision` label.
+- Checks have reported on the latest commit, and none is failing or still
+  running. On your first PR here a maintainer has to approve the CI run
+  before it starts.
+- No maintainer's latest review requests changes.
+- Every review thread, from a maintainer or a review bot, is resolved. Fix it
+  or reply with why it does not apply, then resolve it. A thread someone else
+  opened does not count if you resolved it without replying.
+
+The label vouches for one commit. A push, a merge conflict, a maintainer's
+review that requests changes, a move back to draft, or the
+`needs:maintainer-decision` label removes it; comment `/ready` again
+once the PR is back in shape. Do not ask for the label while review feedback
+is still open.
+
 ## The contract
 
 There is no separate spec document. The code is the contract, pinned in three
@@ -40,17 +159,21 @@ Fix the prose when you find it stale.
 This project is a pnpm monorepo. `packages/` holds what publishes to npm,
 `apps/` the private apps and suites that consume the built packages:
 
-- `packages/e2e`: the published `e2e` package (SDK, runner, CLI, engine contract)
+- `packages/core`: the published `@e2e-dev/core` package: engines, locators, agent, and replay cache without the test runner, and the engine contract
+- `packages/e2e`: the published `e2e` package (SDK, runner, CLI), built on `@e2e-dev/core`
 - `packages/web`: the published `@e2e-dev/web` browser engine
 - `packages/mobile`: the published `@e2e-dev/mobile` mobile engine
-- `packages/decision`: the decision-model executor on the public `StepExecutor` contract
+- `packages/decision`: the decision-model executor and test filter on the public `StepExecutor` and `TestFilter` contracts
+- `packages/acp`: the `@e2e-dev/acp` executor that runs agent steps on a coding agent over ACP
 - `apps/testbed`: private dogfood suite that consumes the built packages
 - `apps/web-benchmark`: private Next.js app of hard-surface scenarios plus the e2e suites written against them
 - `apps/mobile-benchmark`: private Expo app of hard mobile surfaces plus the e2e suites written against them
-- `docs/`: the docs site, built with [Mintlify](https://mintlify.com)
+- `docs/`: the documentation pages
 - `skills/e2e/`: the agent skill shipped with the package and installed by `e2e init`
-- `skills/create-verification-skill/`: the generator of a project-local `verify-<app>` skill, installed with `npx skills add tester-army/e2e --skill create-verification-skill`
-- `.dev/skills/`: the skills coding agents use to work on this repo, symlinked from `.claude/skills/` so `npx skills add tester-army/e2e` offers only `skills/*`
+- `skills/create-verification-skill/`: the generator of a project-local `verify-<app>` skill, installed with `npx skills add e2e-inc/e2e --skill create-verification-skill`
+- `skills/migrate-to-e2e/`: ports an existing Playwright, Cypress, Selenium, Appium, Detox, Maestro, or TesterArmy suite one slice at a time, installed with `npx skills add e2e-inc/e2e --skill migrate-to-e2e`
+- `plugins/e2e/`: the Claude Code, Codex, Cursor, and Devin plugin of the three skills, installed from this repository as a marketplace with `claude plugin marketplace add e2e-inc/e2e` or `codex plugin marketplace add e2e-inc/e2e`, or copied into `~/.cursor/plugins/local/` for Cursor, or added in Devin from this repository with the subdirectory `plugins/e2e`
+- `.dev/skills/`: the skills coding agents use to work on this repo, symlinked from `.claude/skills/` so `npx skills add e2e-inc/e2e` offers only `skills/*`
 
 On Windows, enable Developer Mode and clone with
 `git clone -c core.symlinks=true` so those symlinks check out as links rather
@@ -86,8 +209,7 @@ page under `docs/` in the same review, and `skills/e2e/` when the
 skill describes that surface.
 
 ```sh
-pnpm docs:dev     # local preview
-pnpm docs:check   # validate the site, its links, and the quickstart examples
+pnpm docs:check   # check the links, anchors, examples, package manager tabs, and logos
 ```
 
 A change that claims to be faster, or that touches the runner, the agent
@@ -116,7 +238,8 @@ squash-merged, so the PR title is the commit; the
 [`writing-pr`](./.dev/skills/writing-pr/SKILL.md) skill describes the body,
 including the `## Verified` section every PR carries. Coding agents open PRs
 through the [`ship-pr`](./.dev/skills/ship-pr/SKILL.md) skill and babysit
-them until the `Ready for Human Review` label is on; a later push removes it.
+them until the [`Ready for Human Review`](#ready-for-human-review) label is
+on.
 
 ### Changesets
 
@@ -124,12 +247,19 @@ We use [changesets](https://github.com/changesets/changesets) to publish new
 versions. It handles bumping the version based on semver, writing the
 changelog, and creating tags and GitHub releases.
 
-If your change affects `e2e`, `@e2e-dev/web`, `@e2e-dev/mobile`, or
-`@e2e-dev/decision`, add a changeset:
+If your change affects `e2e`, `@e2e-dev/core`, `@e2e-dev/web`,
+`@e2e-dev/mobile`, `@e2e-dev/decision`, or `@e2e-dev/acp`, add a changeset:
 
 ```sh
 pnpm changeset
 ```
+
+While a package is `0.x`, a feature or fix is a `patch`. A breaking change
+is a `minor` whose summary opens with `**Breaking:**`. A release a maintainer
+calls (a big launch, `1.0`) opens with `**Release:**` and may be a `minor` or
+`major`. `pnpm check` fails on any other `0.x` minor or major. `e2e init` writes
+`^0.x.y`, which on `0.x` takes patches only, so features as patches reach
+users without a `package.json` edit.
 
 Changes limited to the apps (testbed, web benchmark, mobile benchmark), docs,
 or CI don't need one. Everything under `apps/` is private and skipped entirely
@@ -146,7 +276,13 @@ workflow opens a `chore: version packages` pull request that applies the
 pending changesets. That PR gets no CI of its own (it is opened with
 `GITHUB_TOKEN`), so check `main` is green before merging it. Merging it checks
 peer ranges, builds, publishes the new versions, and creates the matching
-GitHub release. `@e2edev/e2e` is the
+GitHub release. A release that published `e2e` then lists it in the MCP
+Registry (`mcp-registry.yml`); to retry a failed listing, run that workflow
+by hand with the version. It also publishes the skills under `skills/` to
+ClawHub as `@e2e/<skill>` (`clawhub.yml`, with the `CLAWHUB_TOKEN` secret);
+retry it the same way with `dry-run` unchecked (a dispatch only previews by
+default), and with the newest version only, since an older tag would
+publish older skills. `@e2edev/e2e` is the
 runner's retired name, and the `@e2edev` scope is the engines' and reporters'
 retired scope; both are deprecated on npm.
 
@@ -158,7 +294,7 @@ is public, npm also attaches provenance automatically: the "built and signed
 on GitHub Actions" badge on npmjs (skipped while the repository is private).
 npm has no org-wide setting for this; every package is connected one by one.
 The `release` job must stay on a GitHub-hosted runner: npm rejects OIDC
-tokens from self-hosted runners, Blacksmith included.
+tokens from self-hosted runners, third-party runner services included.
 
 When adding a new public package:
 
@@ -167,7 +303,7 @@ When adding a new public package:
    before one can be added.
 2. On npmjs.com open the package, then Settings, then Trusted Publisher:
    - Publisher: GitHub Actions
-   - Organization: `tester-army`, Repository: `e2e`
+   - Organization: `e2e-inc`, Repository: `e2e`
    - Workflow filename: `release.yml`
    - Environment name: leave blank
    - Allowed actions: check `Allow npm publish`. Changesets publishes
@@ -207,8 +343,12 @@ git checkout -- packages .changeset
 ```
 
 The first script writes a changeset that bumps every public package, versions
-them as `<next version>-canary-<datetime>`, and builds. The second publishes
-with `--tag canary`; it is a separate step because npm's two-factor prompt
+them as `<next version>-canary-<datetime>`, and builds, the desktop engine's
+native driver for both Mac architectures included: run it on a Mac with
+[rustup](https://rustup.rs) installed. A Mac cannot build the Windows driver:
+build it on Windows and copy it into `packages/desktop/npm/win32-x64` with its
+`.build.json`, or the second script stops before it publishes anything. The
+second publishes with `--tag canary`; it is a separate step because npm's two-factor prompt
 (a hardware key, for instance) has to be answered at the terminal. Bumping all
 of them together is what keeps the engines installable: their peer ranges are
 rewritten to the runner's exact canary version, and `init` pins the engine
@@ -226,8 +366,10 @@ committed.
 The following are the public contract. A change that breaks any of them is a
 breaking change and follows the rules below:
 
-- Public types exported from `e2e` and `e2e/engine`, as
-  emitted in `dist/index.d.ts` and `dist/engine/index.d.ts`. Removing an
+- Public types exported from `e2e`, `e2e/engine`, `@e2e-dev/core`,
+  `@e2e-dev/core/agent`, and `@e2e-dev/core/engine`, as emitted in `dist/index.d.ts`
+  and `dist/engine/index.d.ts` of `e2e`, and `dist/core/*.d.ts` and
+  `dist/engine/index.d.ts` of `@e2e-dev/core`. Removing an
   export, narrowing an accepted input, widening a returned type, or changing a
   fixture's runtime behavior all count.
 - Config keys in `e2e.config.ts`, their types, and their defaults.
@@ -237,7 +379,8 @@ breaking change and follows the rules below:
   Adding an optional field is compatible; renaming, removing, or changing the
   meaning of one is not.
 
-Not covered: anything under `internal`, the testbed, the exact text of error
+Not covered: anything under `internal`, `@e2e-dev/core/lib/*` (the modules `e2e`
+reaches at the exact `@e2e-dev/core` version it depends on), the testbed, the exact text of error
 messages and reporter output (error *codes* are covered), and the agent's
 prompts and tool descriptions.
 
@@ -252,8 +395,8 @@ prompts and tool descriptions.
   on, twice a year.
 - Removal happens at the end of the window, in a minor release while the
   packages are `0.x` (semver treats `0.x` minors as breaking) and in a major
-  release from `1.0` onward. The changeset body names both the removed form
-  and its replacement, and the PR title carries the `!`.
+  release from `1.0` onward. The changeset body opens with `**Breaking:**`,
+  names both the removed form and its replacement, and the PR title carries the `!`.
 - A deprecation is announced in three places when it lands: the changeset
   (so it reaches the changelog and the GitHub release), the reference page
   for the surface, and a runtime warning the first time the old form is used
@@ -263,10 +406,33 @@ prompts and tool descriptions.
 
 ### Engine contract
 
-`e2e/engine` is what `@e2e-dev/web` and `@e2e-dev/mobile`
-build against, and what a third-party engine builds against too. A change to
-that contract bumps all three packages together in one release, with a
-changeset for each, so an engine and a runner from the same release always
-match. Engines declare a peer range on `e2e` that points one way only
-(engine to runner, `>=x <1`), and each integration (`@e2e-dev/kernel`, `@e2e-dev/eas`, `@e2e-dev/smol`) does
+`@e2e-dev/core/engine` (re-exported as `e2e/engine`) is what `@e2e-dev/web`,
+`@e2e-dev/mobile`, `@e2e-dev/desktop`, and `@e2e-dev/electron` build against, and what a third-party
+engine builds against too. A change to that contract bumps `@e2e-dev/core`,
+`e2e`, and every engine together in one release, with a changeset for each,
+so an engine and a runner from the same release always match. `e2e` and `@e2e-dev/core` are a changesets
+`fixed` group: they always share a version, and `e2e` depends on that exact
+`@e2e-dev/core`. Engines declare a peer range on `@e2e-dev/core` that points one way
+only (engine to core, `>=x <1`), plus an optional one on `e2e` for the main
+entry that adds the engine's fixture to `test`, and each integration (`@e2e-dev/kernel`, `@e2e-dev/notte`, `@e2e-dev/lightpanda`, `@e2e-dev/eas`, `@e2e-dev/smol`, `@e2e-dev/testmu`, `@e2e-dev/browserstack`, `@e2e-dev/e2b`, `@e2e-dev/revyl`) does
 the same on the engines it plugs into; do not make it mutual or narrow it.
+
+### Driver nightly compatibility
+
+`nightly-agent-device.yml` runs daily at 08:17 UTC, after agent-device's
+usual 01:30–07:30 UTC publishing window. A manual dispatch accepts an npm
+tag or version, defaulting to `nightly`. It resolves the version once, then
+uses temporary overrides and checks the installed dependency graphs. No
+lockfile update is committed.
+
+The run calls the existing spec, web benchmark, mobile benchmark, examples,
+and agent workflows with that version. This includes `pnpm check`, unit and
+integration tests across the Node matrix, Bun and fresh-install checks,
+testbed, both mobile suites on Android and iOS, every example/platform,
+and the live agent and dogfood suites. It inherits the existing model key.
+Hand-run OAuth and cloud-provider live checks are not CI suites and remain
+manual; they need provider accounts, stored logins, or provisioned devices.
+
+The run summary records the version, workflow results, and failed jobs.
+This compatibility run sends no Slack messages or PR comments. Normal
+workflow triggers keep their existing reporting behavior.

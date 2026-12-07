@@ -1,0 +1,228 @@
+---
+title: 持续集成
+sidebarTitle: 配置 CI
+description: "在 GitHub Actions、Vercel、GitLab CI/CD、Expo Workflows、Bitrise、Codemagic、Norrix 或任何支持 Node 的 CI 服务上运行 e2e 测试，支持报告和分片。"
+"og:image": "https://e2e.com/docs/images/og/ci.png?v=01be716140"
+"twitter:image": "https://e2e.com/docs/images/og/ci.png?v=01be716140"
+keywords: [CI, continuous integration, pipeline, sharding]
+---
+
+e2e 可在支持 Node 24.8+（Node 22 需使用 22.22.3+）的任何 CI 服务上运行，网页端测试也可使用 [Bun](/reference/cli#bun) 1.4.3+。典型的作业会安装依赖项、启动应用或设备、运行 `e2e run`，并上传 `.e2e/`。
+
+## 选择 CI 服务
+
+<CardGroup cols={2}>
+  <Card title="GitHub Actions" icon="/images/integrations/github-actions.svg" href="/ci/github-actions">
+    网页端和移动端工作流。将结果发布为拉取请求（PR）评论。
+  </Card>
+  <Card title="Vercel Previews" icon="/images/integrations/vercel.svg" href="/ci/vercel-previews">
+    测试每次部署，等待测试通过后再发布到生产环境。
+  </Card>
+  <Card title="GitLab CI/CD" icon="/images/integrations/gitlab.svg" href="/ci/gitlab">
+    网页端和移动端作业。在合并请求中显示结果。
+  </Card>
+  <Card title="Expo Workflows" icon="/images/integrations/expo.svg" href="/ci/eas-workflows">
+    使用 Expo Build 构建 Expo 应用，然后对其运行 iOS 和 Android 测试。
+  </Card>
+  <Card title="Bitrise" icon="/images/integrations/bitrise.svg" href="/ci/bitrise">
+    使用 Bitrise 的模拟器步骤运行 iOS 和 Android 工作流。
+  </Card>
+  <Card title="Codemagic" icon="/images/integrations/codemagic.svg" href="/ci/codemagic">
+    在 Mac mini 和 Linux 实例上运行 iOS 和 Android 工作流。
+  </Card>
+  <Card title="Norrix" icon="/images/integrations/norrix.png" href="/ci/norrix">
+    使用 Norrix 构建 NativeScript 应用，然后在 Norrix 模拟器上运行其测试套件。
+  </Card>
+</CardGroup>
+
+对于其他 CI 服务，复制 [GitHub Actions](/ci/github-actions) 工作流即可。要从托管服务租用浏览器或设备，请参阅[集成](/integrations)。
+
+## 上传报告
+
+请始终在作业结束时上传 `.e2e/`，即使测试失败也要上传：
+
+| 路径 | 内容 |
+| --- | --- |
+| `report.json` | 本次运行的完整 JSON 报告 |
+| `junit.xml` | JUnit XML（配合 `--reporter list,junit`），包含被过滤并标记为跳过的测试以及启动失败信息 |
+| `results/` | 追踪记录页面、截图、屏幕转储，以及视频（配合 `--video`） |
+
+将 CI 服务提供方的测试报告视图指向 `.e2e/junit.xml`。在 GitLab 上，`junit.xml` 会自动内联链接失败截图。你可以使用 [`output`](/reference/config#output) 选项修改 `.e2e/` 的位置。
+
+## 模型凭据
+
+传入模型提供方所需的 API 密钥，例如 `AI_GATEWAY_API_KEY`（参阅[模型](/models)）。仅使用定位器的测试套件不需要任何模型密钥。
+
+<Warning>
+任何配置了 API 密钥的作业都会将该密钥暴露给测试代码、配置和依赖项。只向你信任的分支提供机密值。运行不可信拉取请求（PR）的代码时，不要提供机密值或写入令牌。参阅[安全](/security)。
+</Warning>
+
+将密钥保存在 CI 机密值中，并在提供方支持的情况下设置消费限额。GitHub Actions 会自动对来自 fork 的拉取请求（PR）隐藏机密值。
+
+## CI 模式的变化
+
+只要 `CI` 环境变量设为非空、非 `0` 且非 `false` 的任何值，CI 模式就会开启。要在本地测试 CI 行为，请运行 `CI=1 npx e2e run`。
+
+默认情况下，e2e 使用一个工作进程、将失败测试重试一次，并只读访问缓存而不写入。CI 还会拒绝聚焦测试（`.only`）并忽略 `command.reuseExisting`。详情见 [CI 默认值](/reference/config#ci)。
+
+使用标志更改工作进程和重试的默认值：
+
+<CodeGroup>
+```bash npm
+npx e2e run --workers 4 --retries 0
+```
+
+```bash pnpm
+pnpm exec e2e run --workers 4 --retries 0
+```
+
+```bash bun
+bunx e2e run --workers 4 --retries 0
+```
+</CodeGroup>
+
+要禁止 CI 发送[遥测](/telemetry#in-ci)，请在作业的 `env` 中添加 `E2E_TELEMETRY_DISABLED: '1'`。
+
+## 移动端作业
+
+不使用[托管设备服务](/mobile#hosted-devices)时，每个平台都需要各自的机器、构建和设备：
+
+| | iOS | Android |
+| --- | --- | --- |
+| 机器 | 安装了 Xcode 和模拟器运行时的 macOS | 支持 KVM（嵌套虚拟化）的 Linux |
+| 构建 | Release 模拟器 `.app`，无需签名 | Release `.apk` |
+| 设备 | 已启动的 iOS 模拟器 | 已启动的 Android 模拟器 |
+
+两个平台都应使用 Release 构建。React Native 或 Expo 的调试构建会从 Metro 加载 JavaScript，而这些作业不会启动 Metro，因此应用打开后会显示错误页面。示例使用仓库中包含 `ios/` 和 `android/` 的 React Native 项目。如果 Expo 项目没有这两个目录，请先运行 `npx expo prebuild`。
+
+安装构建产物，然后运行测试套件：
+
+<CodeGroup>
+```bash npm
+# iOS
+xcrun simctl install booted path/to/MyApp.app
+npx e2e run --target ios --reporter list,junit
+
+# Android
+adb install -r path/to/app.apk
+npx e2e run --target android --reporter list,junit
+```
+
+```bash pnpm
+# iOS
+xcrun simctl install booted path/to/MyApp.app
+pnpm exec e2e run --target ios --reporter list,junit
+
+# Android
+adb install -r path/to/app.apk
+pnpm exec e2e run --target android --reporter list,junit
+```
+
+```bash bun
+# iOS
+xcrun simctl install booted path/to/MyApp.app
+bunx e2e run --target ios --reporter list,junit
+
+# Android
+adb install -r path/to/app.apk
+bunx e2e run --target android --reporter list,junit
+```
+</CodeGroup>
+
+这些命令假设存在两个名为 `ios` 和 `android` 的测试目标，均使用 `mobile()` 引擎，并配置了应用的 `bundleId`。参阅[指向你的应用](/mobile#point-at-your-app)。要让测试套件安装构建产物，请设置 `app.appPath` 并调用 `device.installApp()`。
+
+以下规则适用于所有服务：
+
+- **每个平台使用一个作业。** 在 Mac 上运行 `--target ios`，在支持 KVM 的 Linux 上运行 `--target android`。托管 Mac 使用 Apple Silicon，不支持嵌套虚拟化，因此无法在其上启动 Android 模拟器。
+- **在独立步骤中启动设备。** 如果没有已启动的设备，引擎会请求 agent-device 启动一个，但新的 Linux 运行器没有模拟器镜像。独立步骤也便于区分启动失败和测试失败。
+- **固定 iOS 运行时。** 按名称（`iPhone 17`）选择的模拟器会运行镜像默认的 iOS，而不同 iOS 版本的无障碍树可能不同。因此，即使代码没有变化，运行器镜像更新也可能导致定位器断言失败。示例会在指定的运行时上创建模拟器，再通过 UDID 启动。请将 `iOS-26-5` 替换为镜像中已有的运行时（`xcrun simctl list runtimes`）。
+- **缓存 `~/.agent-device/apple-runner/derived`。** agent-device 首次操作模拟器时，会在那里构建 XCUITest 运行器。不要缓存整个 `~/.agent-device`。其余内容是上一次守护进程的状态，恢复这些状态可能导致下一次运行因 `Failed to communicate with daemon` 而停止。
+- **回放本地录制。** 回放缓存键包含应用信息，不包含设备信息，因此在你的模拟器上录制的步骤可以在 CI 模拟器上回放。[提交回放缓存](/cache#commit-the-replay-cache)。
+
+## 将测试设为拉取请求（PR）的合并条件
+
+任何非零退出码都会使作业失败，包括智能体步骤失败的情况。将 e2e 作业设为必需检查，以便在失败时阻止合并；不要只依赖从报告文件中统计失败测试数量，因为那样会漏掉运行级错误。退出码说明见[错误](/reference/errors#exit-codes)。
+
+要让 PR 检查快速且可预期：
+
+- 为每次 `agent.act` 指定通向同一个[目标](/core-concepts#goals)的步骤，然后接定位器断言或 `agent.assert`。
+- [提交回放缓存](/cache#commit-the-replay-cache)，让已录制的 `agent.act` 步骤无需调用模型即可回放。（缓存未命中、交接处理和智能体判定仍会调用模型。）
+- 留意不稳定测试：e2e 会把只有在重试时才通过的测试标记为不稳定测试。
+- 使用 `--max-failures <n>` 在部署异常时提前退出，避免把模型调用浪费在剩余的每个测试上。
+- 使用 `--max-duration <ms>` 限制测试执行时间（计时从测试开始时启动，不包含应用启动过程）。
+
+## 只运行受影响的测试
+
+在拉取请求（PR）中传入 `--changed-since`，让[测试过滤器](/filters)跳过不太可能受 diff 影响的测试，并优先运行风险最高的文件。不传入该标志时（例如在 `main` 上），会运行整个测试套件。参阅[添加决策过滤器](/filters#add-the-decision-filter)。
+
+## 缓存耗时历史
+
+当使用多个工作进程运行时，`e2e run` 会根据 `<output>/timings.json`（默认为 `.e2e/timings.json`）优先启动最慢的测试文件。在 CI 缓存中保存并恢复该文件，让全新的检出目录也能保持加速效果。示例见 [GitHub Actions](/ci/github-actions#cache-the-timings-history)。
+
+- 该文件仅供参考：文件缺失或无效绝不会影响测试结果。
+- 部分运行（`--grep`、`--last-failed`）不会覆盖未完整执行文件的耗时记录。
+- 按分支设置缓存键，以 `main` 作为回退（如果使用[分片](#sharding)，请同时包含分片索引）。
+- 请注意 CI 默认使用 `workers: 1`；设置 `workers` 或传入 `--workers` 才能并行执行。
+
+## 分片
+
+传入 `--shard <index/total>` 可将测试套件拆分到多个并行 CI 作业中。每台机器都会以确定性方式切分套件。如果某个分片可能分到零个测试（例如矩阵宽度大于套件大小），请添加 `--pass-with-no-tests`。切分详情见 [CLI 参考](/reference/cli#flags)。
+
+在 GitHub Actions 上，通过矩阵为每个分片运行一个作业：
+
+```yaml
+jobs:
+  e2e:
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3]
+    steps:
+      # ...
+      - run: npx e2e run --shard ${{ matrix.shard }}/3 --pass-with-no-tests --output .e2e/shard-${{ matrix.shard }}
+```
+
+要在上传前重新运行某个分片的失败测试，请配合该分片原本的 `--output` 运行 `e2e run --last-failed`。省略 `--shard`，以便重跑使用该分片已选出的失败测试。
+
+使用最后一个作业为整个矩阵发布一份合并报告：
+
+1. 使用 `if: always()` 上传每个分片的输出目录，包括 `report.json`、`report-with-reruns.json`（若存在）和 `results/`。
+2. 为合并作业设置 `needs: e2e` 和 `if: always()`。检出同一版本、安装项目依赖，并将本次工作流运行和尝试的产物下载到各自独立的目录，例如 `.e2e/shard-1`、`.e2e/shard-2` 和 `.e2e/shard-3`。
+3. 在这些目录上运行 [`e2e merge-reports`](/reference/cli#e2e-merge-reports)。所有分片都必须齐全，包括空分片。使用 `if: always()` 上传整个合并目录，以保持追踪记录链接有效。
+
+<CodeGroup>
+```bash npm
+npx e2e merge-reports .e2e/shard-* --output .e2e/merged --reporter junit,markdown
+```
+
+```bash pnpm
+pnpm exec e2e merge-reports .e2e/shard-* --output .e2e/merged --reporter junit,markdown
+```
+
+```bash bun
+bunx e2e merge-reports .e2e/shard-* --output .e2e/merged --reporter junit,markdown
+```
+</CodeGroup>
+
+只在合并作业中配置 `github()` 等 PR 发布器，例如在合并作业中传入单独的 `--config`，并为该作业授予发布器所需的权限。如果把合并配置放在子目录中，请传入绝对 `--output` 路径，以将报告写入该目录之外。要重跑整个矩阵的失败测试，请下载合并目录，并将该目录路径传给运行命令的 `--last-failed --output`。
+
+## 重新运行失败的测试
+
+`--last-failed` 只会重新运行上次运行中失败的测试（从 `.e2e/report.json` 读取）。你可以在同一个 CI 步骤中串联执行：
+
+```yaml
+      - run: npx e2e run || npx e2e run --last-failed
+```
+
+重新运行会保留原有产物，将本次产物保存在 `rerun-<n>/` 下，并在 `report.json` 旁写入合并后的 `report-with-reruns.json`。如果在单独的 CI 作业中执行重试，请下载上一个作业的 `report.json`（如果需要完整历史，请一并下载 `report-with-reruns.json` 和 `results/`）。
+
+## 下一步
+
+<CardGroup cols={2}>
+  <Card title="拉取请求（PR）评论" icon="code-pull-request" href="/github">
+    每次运行一条评论，重新运行时原地更新。
+  </Card>
+  <Card title="CLI 参考" icon="terminal" href="/reference/cli">
+    标志、报告器和所有退出码。
+  </Card>
+</CardGroup>

@@ -10,7 +10,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { startFixtureApp, type FixtureApp } from '../helpers/fixture-app.ts';
 import { installFakeLoopModel, loopCalls, nodeIdFor } from '../helpers/fake-loop-model.ts';
 import { resultByTitle, runProject, runProjectWithConfigFile } from '../helpers/run-project.ts';
-import type { StepExecutor, StepExecutorContext } from '../../src/agent/executor.ts';
+import type { StepExecutor, StepExecutorContext } from '@e2e-dev/core/lib/agent/executor';
 
 const CREDS = { admin: { username: 'admin', password: 'admin-pass' } };
 
@@ -270,7 +270,7 @@ const executor: StepExecutor = {
 };
 
 export default {
-  targets: [{ name: 'web', platform: 'web', engine: web(), app: { url: process.env.APP_URL! } }],
+  targets: [{ name: 'web', engine: web(), app: { url: process.env.APP_URL! } }],
   workers: 2,
   agents: { default: { executor } },
 } satisfies E2EConfig;

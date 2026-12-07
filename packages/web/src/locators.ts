@@ -1,10 +1,10 @@
 /** LocatorExpression -> Playwright locator projection. */
 
 import type { FrameLocator, Locator as PwLocator, Page } from 'playwright-core';
-import { EngineError, type LocatorExpression, type SemanticQuery, type TextPattern } from 'e2e/engine';
+import { EngineError, type LocatorExpression, type SemanticQuery, type TextPattern } from '@e2e-dev/core/engine';
 import { SEARCH_ROOTS_SELECTOR_ENGINE } from './closed-shadow.ts';
 import { exactLabelSelector } from './label-selector.ts';
-import { SECURE_FIELD_SELECTOR } from './read-node.ts';
+import { SECURE_FIELD_SELECTOR } from '@e2e-dev/dom';
 import { SHOWN_SELECTOR } from './shown-selector.ts';
 
 type PwScope = Page | FrameLocator | PwLocator;
@@ -95,19 +95,47 @@ const GLYPH_OR_SPACE = '[\\s\\p{Co}]';
 /**
  * A role query's string name as a pattern for the name the browser
  * computes, which keeps the private-use glyphs of an icon font the tree
- * drops (`in-page/read-semantics.ts`): "Login" matches the browser's
+ * drops (`@e2e-dev/dom`): "Login" matches the browser's
  * "\uf090 Login", the button a person reads as Login. A glyph may stand
  * wherever the name has a space or begins or ends. Exact is whole and
  * case-sensitive, else a case-insensitive substring, as Playwright matches a
  * string name.
  */
 function glyphTolerantName(name: string, exact: boolean): RegExp {
-  const body = name
+  return tolerantPattern(name, exact, GLYPH_OR_SPACE);
+}
+
+/**
+ * A string placeholder query as a pattern for the raw attribute, which
+ * Playwright compares as written: core compares both sides after whitespace
+ * normalization (`compileTextMatcher`), so each run of whitespace in the query
+ * matches any run, and an exact query may have whitespace at either end.
+ * Exact is whole and case-sensitive (`u`), else a case-insensitive substring
+ * with Unicode case folding (`iu`), routed through `selectorSafeRegExp`.
+ */
+function whitespaceTolerantText(text: string, exact: boolean): RegExp {
+  return tolerantPattern(text, exact, '\\s');
+}
+
+/**
+ * Compiles a string query into a `u`/`iu` selector-safe RegExp whose words
+ * tolerate `gap` runs between words and at either end when `exact` is true.
+ * An empty or whitespace-only exact query collapses to a single `gap*` to
+ * avoid quadratic backtracking on whitespace runs.
+ */
+function tolerantPattern(text: string, exact: boolean, gap: string): RegExp {
+  const body = escapedWords(text).join(`${gap}+`);
+  if (!exact) return selectorSafeRegExp(new RegExp(body, 'iu'));
+  const anchored = body === '' ? `^${gap}*$` : `^${gap}*${body}${gap}*$`;
+  return selectorSafeRegExp(new RegExp(anchored, 'u'));
+}
+
+/** The words of `text` between runs of whitespace, each escaped to match itself in a RegExp. */
+function escapedWords(text: string): string[] {
+  return text
     .trim()
-    .split(/\s+/)
-    .map((word) => word.replace(/[.*+?^${}()|[\]\\/]/g, '\\$&'))
-    .join(`${GLYPH_OR_SPACE}+`);
-  return selectorSafeRegExp(exact ? new RegExp(`^${GLYPH_OR_SPACE}*${body}${GLYPH_OR_SPACE}*$`, 'u') : new RegExp(body, 'iu'));
+    .split(/\s+/u)
+    .map((word) => word.replace(/[.*+?^${}()|[\]\\/]/g, '\\$&'));
 }
 
 /**
@@ -145,8 +173,11 @@ function candidatesOf(query: SemanticQuery, testIdAttribute: string): Candidates
             selector: exactLabelSelector({ value: query.value.value, testIdAttribute, secureFieldSelector: SECURE_FIELD_SELECTOR }),
           }
         : { kind: 'playwright', locate: (roots) => roots.getByLabel(patternToPw(query.value), { exact: false }) };
-    case 'placeholder':
-      return { kind: 'playwright', locate: (roots) => roots.getByPlaceholder(patternToPw(query.value), { exact: patternExact(query.value) }) };
+    case 'placeholder': {
+      const value = query.value;
+      const pattern = value.kind === 'string' ? whitespaceTolerantText(value.value, value.exact) : patternToPw(value);
+      return { kind: 'playwright', locate: (roots) => roots.getByPlaceholder(pattern) };
+    }
     case 'text':
       return { kind: 'playwright', locate: (roots) => roots.getByText(patternToPw(query.value), { exact: patternExact(query.value) }) };
     case 'displayValue':
@@ -191,14 +222,30 @@ export type PostStep =
  * never selects or retains a node that state calls hidden, and the surface's
  * hold of a terminal query to the batch-read state agrees with it.
  */
-function visibleQueryToPw(scope: PwScope, query: SemanticQuery, testIdAttribute: string): PwLocator {
-  return narrowedToVisible(queryToPw(scope, query, testIdAttribute), query);
+function visibleQueryToPw(scope: PwScope, query: SemanticQuery, options: ProjectionOptions): PwLocator {
+  return narrowedToVisible(queryToPw(scope, query, options.testIdAttribute), query, options.frameHidden);
 }
 
-/** The visibility narrowing above, on a locator already built for `query`; identity unless the query is `visible`. */
-function narrowedToVisible(located: PwLocator, query: SemanticQuery): PwLocator {
+/**
+ * Matches no element. Inside a hidden frame every node reads as hidden, which
+ * the frame's own document cannot see, so a query that never matches a
+ * hidden node, a `visible` or a role query, narrows to it there.
+ */
+const NOTHING_SELECTOR = 'css=:not(*)';
+
+/** The visibility narrowing above, on a locator already built for `query`; identity unless the query keeps shown nodes alone. */
+function narrowedToVisible(located: PwLocator, query: SemanticQuery, frameHidden: boolean): PwLocator {
+  if (frameHidden && (query.visible === true || query.kind === 'role')) return located.locator(NOTHING_SELECTOR);
   if (query.visible !== true) return located;
   return located.locator(SHOWN_SELECTOR);
+}
+
+/** What a projection reads besides the expression. */
+export interface ProjectionOptions {
+  /** The attribute a `testId` query reads. */
+  readonly testIdAttribute: string;
+  /** True when a frame along the expression's frame chain is hidden, so every node in it is. */
+  readonly frameHidden: boolean;
 }
 
 export interface ProjectedLocator {
@@ -250,8 +297,13 @@ function positioned(locator: PwLocator, index: 'first' | 'last' | number): PwLoc
   return index === 'first' ? locator.first() : index === 'last' ? locator.last() : locator.nth(index);
 }
 
+/** A projection whose matches are exactly `locator`'s, with nothing left for the surface to apply. */
+function plain(locator: PwLocator): ProjectedLocator {
+  return { locator, displayValue: null, name: null, composable: null, steps: [], visible: false };
+}
+
 const DISPLAY_VALUE_COMPOSITION_MESSAGE =
-  'displayValue queries cannot scope child queries or serve as a has-filter in this engine';
+  'displayValue queries cannot scope child queries or serve as a has or hasNot filter in this engine';
 
 /**
  * Projects a complete immutable expression onto a Playwright locator within
@@ -260,32 +312,38 @@ const DISPLAY_VALUE_COMPOSITION_MESSAGE =
  * Every semantic query searches its scope and the closed shadow roots under
  * it (see `Candidates`), so a scope, a `has` filter, and an index reach
  * across a closed boundary. Two compositions stay Playwright's own and stop
- * at one: a `selector` expression is the platform's CSS or XPath, and
- * `filter({ hasText })` reads an element's text as Playwright does, light DOM
- * and open roots, so text inside a closed root does not count toward an
- * element outside it.
+ * at one: a `selector` expression is the platform's CSS or XPath, chained
+ * from each of its scope's matches with Playwright's `locator.locator`, and
+ * `filter({ hasText, hasNotText })` reads an element's text as Playwright
+ * does, light DOM and open roots, so text inside a closed root does not count
+ * toward an element outside it.
  *
  * A display-value query resolves to a candidate locator plus a value predicate
  * the surface applies once the candidates are read. Per-element filters
- * (`filter({ hasText, has })`) commute with that predicate, so they compose
+ * (`filter({ hasText, hasNotText, has, hasNot })`) commute with that predicate, so they compose
  * onto the candidate locator as for any other query. Positional selection does
  * not commute (positions are relative to the value-filtered matches), so it is
  * recorded as a step and applied after filtering; a filter that follows a
  * position is recorded the same way and checked on the selected element. Two
  * compositions need the predicate inside Playwright's own chain and stay
- * unsupported: a display-value query as the scope of a child query, and as a
- * `has` filter.
+ * unsupported: a display-value query as the scope of a child query or
+ * selector, and as a `has` filter.
  */
-function project(scope: PwScope, expression: LocatorExpression, testIdAttribute: string): ProjectedLocator {
+function project(scope: PwScope, expression: LocatorExpression, options: ProjectionOptions): ProjectedLocator {
   switch (expression.kind) {
+    case 'union': {
+      const left = requireComposable(project(scope, expression.left, options));
+      const right = requireComposable(project(scope, expression.right, options));
+      return plain(left.or(right));
+    }
     case 'query': {
       const inner =
         expression.scope === undefined
           ? scope
-          : requireComposable(project(scope, expression.scope, testIdAttribute));
+          : requireComposable(project(scope, expression.scope, options));
       const { query } = expression;
       const exactLabel = query.kind === 'label' && query.value.kind === 'string' && query.value.exact ? query.value : null;
-      const locator = visibleQueryToPw(inner, query, testIdAttribute);
+      const locator = visibleQueryToPw(inner, query, options);
       return {
         locator,
         displayValue: query.kind === 'displayValue' ? query.value : null,
@@ -296,24 +354,33 @@ function project(scope: PwScope, expression: LocatorExpression, testIdAttribute:
       };
     }
     case 'filter': {
-      const source = project(scope, expression.source, testIdAttribute);
-      const options: PwFilterOptions = {};
-      if (expression.hasText !== undefined) options.hasText = patternToPw(expression.hasText);
+      const source = project(scope, expression.source, options);
+      const filter: PwFilterOptions = {};
+      if (expression.hasText !== undefined) filter.hasText = patternToPw(expression.hasText);
+      if (expression.hasNotText !== undefined) filter.hasNotText = patternToPw(expression.hasNotText);
       if (expression.has !== undefined) {
-        options.has = requireComposable(project(scope, expression.has, testIdAttribute));
+        filter.has = requireComposable(project(scope, expression.has, options));
+      }
+      if (expression.hasNot !== undefined) {
+        filter.hasNot = requireComposable(project(scope, expression.hasNot, options));
       }
       if (source.steps.length > 0) {
-        return { ...source, steps: [...source.steps, { kind: 'filter', options }] };
+        return {
+          ...source,
+          // A scope or `has` composes this locator, so it carries the filter too.
+          composable: source.composable === null ? null : source.composable.filter(filter),
+          steps: [...source.steps, { kind: 'filter', options: filter }],
+        };
       }
       return {
         ...source,
-        locator: source.locator.filter(options),
-        composable: source.composable === null ? null : source.composable.filter(options),
+        locator: source.locator.filter(filter),
+        composable: source.composable === null ? null : source.composable.filter(filter),
         steps: [],
       };
     }
     case 'index': {
-      const source = project(scope, expression.source, testIdAttribute);
+      const source = project(scope, expression.source, options);
       if (source.displayValue !== null || source.name !== null) {
         return {
           ...source,
@@ -321,36 +388,25 @@ function project(scope: PwScope, expression: LocatorExpression, testIdAttribute:
           steps: [...source.steps, { kind: 'index', index: expression.index }],
         };
       }
-      return {
-        locator: positioned(source.locator, expression.index),
-        displayValue: null,
-        name: null,
-        composable: null,
-        steps: [],
-        visible: false,
-      };
+      return plain(positioned(source.locator, expression.index));
     }
-    case 'selector':
-      return {
-        locator: scope.locator(expression.selector),
-        displayValue: null,
-        name: null,
-        composable: null,
-        steps: [],
-        visible: false,
-      };
+    case 'selector': {
+      const inner =
+        expression.scope === undefined ? scope : requireComposable(project(scope, expression.scope, options));
+      return plain(inner.locator(expression.selector));
+    }
     case 'frame':
-      return project(scope.frameLocator(expression.selector), expression.source, testIdAttribute);
+      return project(scope.frameLocator(expression.selector), expression.source, options);
   }
 }
 
-/** Projects an expression onto the page; `testIdAttribute` is what a `testId` query reads. */
+/** Projects an expression onto the page. */
 export function projectExpression(
   page: Page,
   expression: LocatorExpression,
-  testIdAttribute: string,
+  options: ProjectionOptions,
 ): ProjectedLocator {
-  return project(page, expression, testIdAttribute);
+  return project(page, expression, options);
 }
 
 /**
@@ -401,13 +457,22 @@ export async function applyPostSteps<T>(
 /** Returns every frame selector along an expression, outermost first. */
 export function frameSelectors(expression: LocatorExpression): string[] {
   switch (expression.kind) {
+    case 'union': {
+      const left = frameSelectors(expression.left);
+      const right = frameSelectors(expression.right);
+      if (left.length !== right.length || left.some((selector, index) => selector !== right[index])) {
+        throw new EngineError('UNSUPPORTED_CAPABILITY', 'locator.or requires both branches in the same document', {
+          retryable: false,
+        });
+      }
+      return left;
+    }
     case 'query':
+    case 'selector':
       return expression.scope === undefined ? [] : frameSelectors(expression.scope);
     case 'filter':
     case 'index':
       return frameSelectors(expression.source);
-    case 'selector':
-      return [];
     case 'frame':
       return [expression.selector, ...frameSelectors(expression.source)];
   }

@@ -1,16 +1,16 @@
 import { createOpenAICompatible } from '@ai-sdk/openai-compatible';
 import { afterEach, describe, expect, it } from 'vitest';
-import { loadAiSdk } from '../../src/agent/ai-sdk.ts';
-import { resolveConfig } from '../../src/config/resolve.ts';
-import { defineEngine } from '../../src/engine/index.ts';
-import { createEngineSession } from '../../src/engine/session.ts';
-import { providerFailureMessage, setErrorRedactor } from '../../src/internal/errors.ts';
-import { Deadline } from '../../src/internal/time.ts';
-import { AttemptBudget } from '../../src/run/budget.ts';
-import { createFixtures } from '../../src/run/fixtures.ts';
-import { StepRecorder } from '../../src/run/steps.ts';
-import { WorkerModels } from '../../src/run/worker-models.ts';
-import type { E2EConfig } from '../../src/types.ts';
+import { loadAiSdk } from '@e2e-dev/core/lib/agent/ai-sdk';
+import { resolveConfig } from '../../src/config/resolve-run.ts';
+import { defineEngine } from '@e2e-dev/core/lib/engine/index';
+import { createEngineSession } from '@e2e-dev/core/lib/engine/session';
+import { providerFailureMessage, setErrorRedactor } from '@e2e-dev/core/lib/internal/errors';
+import { Deadline } from '@e2e-dev/core/lib/internal/time';
+import { AttemptBudget } from '@e2e-dev/core/lib/run/budget';
+import { createFixtures } from '@e2e-dev/core/lib/run/fixtures';
+import { StepRecorder } from '@e2e-dev/core/lib/run/steps';
+import { WorkerModels } from '@e2e-dev/core/lib/run/worker-models';
+import type { E2EConfig } from '../../src/run-types.ts';
 import { runAgentStepsOnFakeTime } from '../helpers/agent-fake-time.ts';
 import { snapshot } from '../helpers/snapshot.ts';
 
@@ -36,9 +36,9 @@ async function thrownBy(model: ReturnType<typeof rejectingModel>): Promise<unkno
 
 /** A real fixture graph with an in-memory engine and no runner process. */
 function runtime(overrides: Partial<E2EConfig>) {
-  const engine = defineEngine({ name: 'fake', version: '1', spiVersion: 1, observe: async () => snapshot([]) });
+  const engine = defineEngine({ name: 'fake', version: '1', spiVersion: 1, platform: 'custom', observe: async () => snapshot([]) });
   const config = resolveConfig(
-    { targets: [{ name: 'fake', platform: 'custom', engine }], cache: 'off', ...overrides },
+    { targets: [{ name: 'fake', engine }], cache: 'off', ...overrides },
     { projectRoot: process.cwd(), env: {} },
   );
   const signal = new AbortController().signal;
@@ -51,7 +51,7 @@ function runtime(overrides: Partial<E2EConfig>) {
     budget: new AttemptBudget(signal, new Deadline(600_000)),
     runId: 'run',
     attemptId: 'attempt',
-    attempt: { testId: 'test', attemptId: 'attempt', index: 0, signal, memory: new Map() },
+    attempt: { testId: 'test', attemptId: 'attempt', titlePath: [], index: 0, signal, memory: new Map() },
     artifacts: { dir: '/tmp', register: () => 'artifact', link: () => 'artifact' },
     priorSteps: () => steps.completed(),
     agentContext: undefined,
@@ -111,6 +111,13 @@ describe('providerFailureMessage', () => {
       code: 'MODEL_PROVIDER_FAILED',
       message: 'the model provider failed: HTTP 502: <html>bad gateway</html>',
     });
+  });
+
+  it('fails a throttled step as a provider failure, even when the 429 says "too many tokens"', async () => {
+    const body = '{"error":{"message":"Too many tokens, please wait before trying again."}}';
+    const { fixtures } = runtime({ agents: { default: { model: rejectingModel(429, body) } } });
+
+    await expect(fixtures.agent.act('open the page')).rejects.toMatchObject({ code: 'MODEL_PROVIDER_FAILED' });
   });
 
   it('names the status and the body in a failed judgment', async () => {

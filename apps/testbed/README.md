@@ -17,6 +17,9 @@ here.
   `controls` (control states, scrolling, the browser fixture's page, the
   speed counter, about). `app/pages/index.mjs` merges them and
   `app/layout.mjs` renders the nav from that registry.
+- `app/playwright/`: Playwright's test assets (v1.64.1, Apache-2.0, with its
+  `LICENSE` and `NOTICE`) and the dynamic routes its test server sets, served
+  by the playground for any path it has no page for.
 - `app/bug-garden.mjs` — a bookshop with planted defects, for `e2e explore`.
 - `dogfood/server.mjs` — an expense-claims app with a test API, for the
   executor dogfoods.
@@ -27,7 +30,32 @@ here.
   states and the failure codes (`controls`), pointer coordinates and path
   swipes (`pointer`), viewport and node scrolling (`scroll`), the `browser`
   fixture's own verbs (`browser`), and the per-action speed floor (`speed`).
-  `tests/helpers.ts` holds the shared `failure`, `boxOf`, and `centerOf`.
+  The files tagged `playwright` are Playwright's own `tests/page` specs (and
+  `tests/library/download.spec.ts`) at v1.64.1, ported to the public API:
+  each header names its source and the tests left out. `fail: 'reason'`
+  marks a gap to close; `skip: 'reason'` one that fails with an error `fail`
+  does not cover. A difference e2e keeps on purpose is left out in the
+  header and stated in `docs/migrate/playwright.mdx`. `--tag playwright` runs only them, and
+  CI runs them on every pull request.
+  `tests/helpers.ts` holds the shared `failure`, `boxOf`, and `centerOf`,
+  and the ported tests' `content`, `asset`, `PREFIX`, and `CROSS`.
+- `e2e.notte.config.ts`: the local suite on `@e2e-dev/notte` cloud
+  browsers, run by hand with `NOTTE_API_KEY` and `E2E_NOTTE_APP_URL`, a
+  public tunnel to the playground (`pnpm app`). Tests that open `127.0.0.1`
+  or `localhost` directly fail there, since the browser runs in Notte's cloud.
+- `e2e.lightpanda.config.ts` and `e2e.lightpanda-agent.config.ts`: the
+  local suite and the agent suite on `@e2e-dev/lightpanda`, which starts
+  [Lightpanda](https://lightpanda.io) from `LIGHTPANDA_PATH` (or `PATH`),
+  run by hand to see which features its nightly covers; the docs page
+  `integrations/lightpanda` lists the result.
+- `e2e.moli.config.ts`: the full local suite on `@e2e-dev/moli`, which
+  starts and stops Moli for the run, with one worker. Reports and artifacts
+  land in `.e2e-moli/`.
+- `e2e.scroll.config.ts` + `tests-scroll/` — `scroll_to` by text over the
+  windowed `/scroll` page, driven by a scripted executor, so it needs no model.
+  Its own config, since it makes the default agent the scripted executor; it
+  runs as `test:scroll`, its own CI step, and never inside `test`, whose
+  forwarded arguments (`--changed-since`) would not reach it.
 - `e2e.agent.config.ts` + `tests-agent/` — opt-in agentic suite against the
   playground: `agent.act` flows, assisted polling, judgments,
   schema-validated extraction with zod, and the pixel tools on the canvas
@@ -62,6 +90,80 @@ pnpm --filter @e2e-dev/testbed test:stress                            # reporter
 The local suite runs in CI on every push. Reports land in `.e2e/report.json`;
 artifacts and trace pages under `.e2e/results/`.
 
+## Browser Run live checks
+
+`e2e.browser-run.config.ts` runs against a public HTTPS deployment of the
+playground pages. Set `BROWSER_RUN_TEST_URL`, `CLOUDFLARE_ACCOUNT_ID`, and
+`CLOUDFLARE_API_TOKEN` with Browser Rendering - Edit permission, then build
+the workspace packages and run from this directory:
+
+```bash
+node ../../packages/e2e/dist/cli/bin.js run --config e2e.browser-run.config.ts
+BROWSER_RUN_SCOPE=attempt node ../../packages/e2e/dist/cli/bin.js run --config e2e.browser-run.config.ts
+```
+
+Both scopes exercise forms, browser operations, cookie and storage isolation,
+network routes, dialogs, and frames, with traces and WebM video enabled.
+Worker scope also runs the todos suite, including session persistence.
+These checks use a real Cloudflare account and run by hand.
+
+History navigation currently fails on Browser Run while waiting for `load`
+after `browser.back()`. To check the supported flows separately, add
+`--grep-invert 'navigation verbs'`; keep the unfiltered result when reporting
+compatibility.
+
+## Resend live checks
+
+`e2e.resend.config.ts` runs `app/resend-signup.mjs`, a sign-up page that sends
+a welcome email through the real Resend API, and tests the flow with the
+Resend SDK. Run this suite by hand. Each run sends up to three real
+emails.
+
+The delivered and bounced tests only need `RESEND_API_KEY`. Create a
+full-access key in [Resend API Keys](https://resend.com/api-keys) so the suite
+can both send and read emails. Build the workspace packages first, then run:
+
+```bash
+RESEND_API_KEY=... pnpm --filter @e2e-dev/testbed test:resend
+```
+
+To include the receiving test, set both variables below:
+
+- `RESEND_RECEIVING_DOMAIN` sets your team's `<id>.resend.app` domain from the
+  Receiving address section of
+  [Resend Receiving](https://resend.com/emails/receiving), where Resend manages
+  DNS for you.
+- `RESEND_FROM` sets a sender like `Acme <welcome@resend.e2e.wtf>` on a domain
+  you added and verified in [Resend Domains](https://resend.com/domains) using
+  the DNS records Resend provides.
+
+```bash
+RESEND_API_KEY=... RESEND_RECEIVING_DOMAIN=<id>.resend.app RESEND_FROM='Acme <welcome@resend.e2e.wtf>' pnpm --filter @e2e-dev/testbed test:resend
+```
+
+## Run on Moli
+
+Install the [Moli binary](https://github.com/lexmount/moli#direct-installation)
+on `PATH`, or set `MOLI_PATH`. From the repository root:
+
+```bash
+pnpm install --frozen-lockfile
+pnpm build
+CI=1 pnpm --filter @e2e-dev/testbed test:moli
+```
+
+For a smoke check:
+
+```bash
+cd apps/testbed
+node node_modules/e2e/dist/cli/bin.js run tests/smoke.e2e.ts tests/dashboard.e2e.ts --config e2e.moli.config.ts --output .e2e-moli-smoke
+```
+
+Set `MOLI_CDP_URL` to attach to an existing server, which the run leaves running.
+Reports and artifacts land in `.e2e-moli/`. The config uses 5-second action
+and 30-second test timeouts, with no retries. Compare runs with the same limits.
+`CI=1` prevents creating screenshot baselines.
+
 ## Agentic suites
 
 `test:agent` and `test:dogfood` spend real model calls, so they never gate a
@@ -80,7 +182,7 @@ identical, so these tests assert on meaning (`toContain`) and pair every
 agentic step with a deterministic locator check.
 
 To see where the tokens went, record the run and open the trace in
-[unbox-ai](https://github.com/tester-army/unbox-ai):
+[unbox-ai](https://github.com/e2e-inc/unbox-ai):
 
 ```bash
 AI_GATEWAY_API_KEY=... pnpm --filter @e2e-dev/testbed test:agent -- --ai-trace

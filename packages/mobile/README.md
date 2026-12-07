@@ -2,9 +2,11 @@
 
 The mobile engine for [`e2e`](https://www.npmjs.com/package/e2e), built on
 [agent-device](https://github.com/callstack/agent-device): iOS simulators,
-Android emulators, and connected phones through the same `e2e/engine` contract the browser engine
+Android emulators, and connected phones through the same `@e2e-dev/core/engine` contract the browser engine
 implements. A test written against `screen`, `expect`, `app`, and `agent` runs
-on a device target unchanged; nothing in `e2e` core knows this package exists.
+on a device target unchanged; neither `e2e` nor `@e2e-dev/core` imports this package.
+To drive a device from a program without the test runner, import `mobile` from
+`@e2e-dev/mobile/engine` with [`@e2e-dev/core`](https://www.npmjs.com/package/@e2e-dev/core).
 
 ## Install
 
@@ -19,8 +21,8 @@ npm install --save-dev e2e @e2e-dev/mobile
 
 `agent-device` needs Xcode with an iOS simulator runtime, or the Android SDK
 with an emulator. A phone needs Developer Mode and runner signing on iOS, or
-USB debugging authorized on Android (see [Physical devices](https://e2e.tester.army/docs/mobile#physical-devices)). Run `npx agent-device doctor` once before handing the target
-to the runner.
+USB debugging authorized on Android (see [Physical devices](https://e2e.com/docs/mobile#physical-devices)). Run `npx e2e doctor` to check the setup before
+a run.
 
 ```ts title="e2e.config.ts"
 import type { E2EConfig } from 'e2e';
@@ -39,7 +41,7 @@ export default {
   workers: 1,
   agents: {
     default: {
-      model: gateway('openai/gpt-5.6-luna'),
+      model: gateway('openai/gpt-6-luna-fast'),
       tools: mobileTools(iphone, pixel),
     },
   },
@@ -69,11 +71,12 @@ the other old app options are `INVALID_CONFIG` naming their key under `app`.
 | Option | Meaning |
 | --- | --- |
 | `platform` | `'ios'` or `'android'`. |
-| `device` | Simulator or emulator name or UDID, or a connected phone's name. A list is a pool: one worker per entry, worker slot `n` driving the `n`th. Omitted, every booted device of the platform is the pool, as many as the run has slots. |
+| `device` | Simulator or emulator name or UDID, or a paired iPhone or iPad's name or a connected Android phone's name. A list is a pool: one worker per entry, worker slot `n` driving the `n`th. Omitted, every booted device of the platform is the pool, as many as the run has slots, a reachable paired iPhone or iPad included; with none booted, agent-device boots one (on iOS an iPhone over an iPad over an Apple TV, on Android a phone or tablet over a TV, then the newest OS, then name order). |
 | `session` | agent-device session name, before the worker slot: slot `n` drives its device under `<session>-<n>`, `e2e-<target name>-<n>` by default. One run per session at a time. |
 | `snapshot` | `'full'` (default, includes static text) or `'interactive'` (actionable nodes only). |
-| `settle` | For agent actions: milliseconds the UI must hold still after an action before the agent observes again, default `150`; `false` skips the wait. A test's own steps never settle; `expect` verifies their outcome. |
-| `transition` | For a test's steps: milliseconds a control that appeared or moved with the last action gets to finish arriving before it is acted on, default `500`. Controls already in place before the action are acted on at once. |
+| `settle` | Milliseconds the UI must hold still after an agent action before the agent observes again, default `150`; `false` skips the wait. A test's steps do not settle, except `device.back()`; `expect` verifies their outcome. |
+| `transition` | For a test's steps: milliseconds a control that appeared or moved with the last action gets to finish arriving before it is acted on, default `500`. Unmoved controls are acted on immediately only when keyboard visibility is unchanged. Opening or closing the keyboard also uses the remaining budget. Screen swipes in tests wait out the remaining budget before scrolling. |
+| `videoTouches` | For recordings the mobile engine makes (not a device provider's own recording), whether the video draws agent-device's touch indicator where a test tapped, default `false`. `true` draws it while every recorded attempt's video stops, which counts against `cleanupTimeout`. |
 
 Every optional `mobile()` value also accepts `undefined`, so a config passes
 `device: process.env.E2E_DEVICE` straight through, with no conditional
@@ -89,19 +92,20 @@ spread.
   (`ABOUT`, `android:id/title`) are the node's `testId`, what `getByTestId`
   matches.
 - **Actions**: tap, double tap, long press, fill, clear, check/uncheck (when
-  the tree exposes the checked state; Android switches do not), focus on
-  editable fields, `Enter`, single-character keys, swipe within a node, drag.
+  the tree exposes the checked state, as switches do on both platforms),
+  focus on editable fields, `Enter`, single-character keys, and `Backspace` on an
+  enabled, editable text field (not on an Android device from BrowserStack,
+  TestMu AI, or Revyl, or on Revyl iOS), swipe within a node, drag.
   `selectOption`, `setInputFiles`, `scrollIntoView`, `secondaryTap`,
   `modifiers` on `tap` or `doubleTap`, focus on a control, and other keys fail with
   `UNSUPPORTED_CAPABILITY`.
 - **Location**: every `screen` query, plus agent-device selectors through
-  `device.locator('role=NavigationBar id=General')`.
+  `device.locator('role=navigation-bar id=General')`.
 - **Viewport swipe**, `app.back()`, `app.restart()`, `app.clearState()`, and
   redacted screenshots under the attempt artifact directory: the bounds of
   every secure field are painted black before the file is kept, and a
   screenshot that cannot be redacted is not written. No `state` capability: a
   simulator has no portable session snapshot.
-- **App kind**: a target with `app.bundleId` or `app.appPath` is a `native-app` target, so a portable suite can `requires: ['native-app']`.
 
 ## Replay cache
 
@@ -126,20 +130,37 @@ Deterministic device management, recorded as `device.<method>` steps. Import
 import { test } from '@e2e-dev/mobile';
 import { expect } from 'e2e';
 
-test('shows the version offline in dark mode', async ({ agent, device, screen }) => {
+test('shows the version in dark mode', async ({ agent, device, screen }) => {
   await device.setAppearance('dark');
-  await device.setNetwork('offline');
   await agent.act('go to General, then About');
   await expect(screen.getByRole('button', /^iOS Version/)).toBeVisible();
-  await expect(device.locator('role=NavigationBar id=About')).toBeVisible();
+  await expect(device.locator('role=navigation-bar id=About')).toBeVisible();
 });
 ```
 
 Methods: `setNetwork`, `setAirplaneMode`, `setPermission`, `setLocation`,
 `clearLocation`, `setAppearance`, `setOrientation`, `fold`, `setBiometrics`,
-`enrollBiometrics`, `installApp`, `openApp`, `closeApp`, `clearKeychain`,
-`foregroundApp`, `home`, `back`, `alert`, `dismissKeyboard`, `clipboard`,
-`setClipboard`, and the `locator` accessor.
+`enrollBiometrics`, `installApp`, `uninstallApp`, `isAppInstalled`,
+`openApp`, `openLink`, `closeApp`, `clearKeychain`, `foregroundApp`, `home`,
+`back`, `pressRemote`, `pressButton`, `shake`, `lock`, `unlock`, `alert`,
+`dismissKeyboard`, `isKeyboardShown`, `clipboard`, `setClipboard`,
+`keyboard.type` and `keyboard.press` for the focused field, and the
+`locator` accessor.
+
+`device.unstable_raw` is the raw driver session, for what the methods do not
+cover. Its `client` calls are not steps: the report and trace leave them out,
+the cache does not replay them, their arguments reach the driver unredacted,
+and nothing waits for the screen to settle. Reading it after the worker
+disposes the session throws `INVALID_STATE`. It can change in any release
+([reference](https://e2e.com/docs/reference/mobile#unstable_raw)).
+
+`setNetwork('offline')` and `setAirplaneMode(true)` are Android only. An iOS
+simulator shares the Mac's network, and simctl can only change its status
+bar, so on iOS both fail with `UNSUPPORTED_CAPABILITY`; going back online
+does nothing there, so a shared cleanup hook passes. On Android,
+`setNetwork('offline')` turns off Wi-Fi alone, so the app can stay online
+over cellular; `setAirplaneMode(true)` (Android 11 or later) takes it
+offline.
 
 `installApp(appPath, { app, reinstall })` puts a build on the device from a
 test, for upgrade and fresh-install paths the target's `app.appPath` cannot
@@ -152,13 +173,22 @@ never a link; `openLink` opens one, under the navigation rule.
 
 ## Agent tools
 
-`@e2e-dev/mobile/tools` exports `mobileTools(...engines)`: `open_app`,
-`swipe` (free-form, in logical pixels), and `alert` (accept or dismiss a
-system alert). It takes at least one engine. Pass every device engine the
+`@e2e-dev/mobile/tools` exports `mobileTools(...engines)`: `open_app`
+and `alert` (accept or dismiss a system alert). A swipe between two points is
+the agent's built-in `swipe_at`. It takes at least one engine. Pass every device engine the
 config declares: tool names are fixed, so two packs cannot be merged, and the
 pack dispatches each call to the engine whose attempt is running. Tools are
 scoped to the platforms of those engines, so a suite that mixes web and device
 targets can hand the pack to one agents entry's `tools`.
+
+## Custom tools with a raw driver session
+
+`unstable_deviceSession(...engines)` from `@e2e-dev/mobile/tools` gives a
+custom tool the running attempt's raw driver session, for capabilities e2e
+does not wrap yet. Its client is bound to the engine's daemon, lease, and
+session. The client is typed as `DeviceSessionClient`, exported from `@e2e-dev/mobile`.
+This API can change in any release, like `device.unstable_raw`
+([reference](https://e2e.com/docs/reference/mobile#unstable_devicesession)).
 
 ## Secrets
 
@@ -169,4 +199,4 @@ withheld for the rest of the attempt.
 
 ## Documentation
 
-Full documentation lives at [e2e.tester.army/docs](https://e2e.tester.army/docs).
+Full documentation lives at [e2e.com/docs](https://e2e.com/docs).

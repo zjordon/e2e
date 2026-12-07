@@ -11,16 +11,63 @@
     "exitCode": 1,
     "startedAt": "2026-07-24T12:00:00.000Z",
     "finishedAt": "2026-07-24T12:00:01.000Z",
+    "durationMs": 1000,
     "project": {
       "id": "dev.testerarmy.example",
       "configDigest": "0000000000000000000000000000000000000000000000000000000000000000"
     },
     "environment": {
-      "ci": false,
       "trustNoticeShown": true,
       "os": "darwin",
       "arch": "arm64",
       "runtime": "node-26.4.0"
+    },
+    "git": {
+      "commit": "0123456789abcdef0123456789abcdef01234567",
+      "branch": "main",
+      "dirty": false
+    },
+    "ci": {
+      "provider": "github-actions",
+      "runId": "12345678901",
+      "attempt": 2,
+      "job": "e2e",
+      "url": "https://github.com/acme/shop/actions/runs/12345678901",
+      "pullRequest": 42
+    },
+    "shard": {
+      "index": 2,
+      "total": 3
+    },
+    "merge": {
+      "shardDurationMs": 1800,
+      "shards": [
+        {
+          "index": 1,
+          "id": "018f0f5c-7b2a-7abc-8abc-0123456789a1",
+          "status": "passed",
+          "exitCode": 0,
+          "configDigest": "0000000000000000000000000000000000000000000000000000000000000000",
+          "changes": {
+            "base": "0123456789abcdef0123456789abcdef01234567",
+            "files": 1
+          },
+          "filters": [
+            {
+              "name": "areas",
+              "candidates": 2,
+              "excluded": 1
+            }
+          ]
+        },
+        {
+          "index": 2,
+          "id": "018f0f5c-7b2a-7abc-8abc-0123456789a2",
+          "status": "failed",
+          "exitCode": 1,
+          "configDigest": "0000000000000000000000000000000000000000000000000000000000000000"
+        }
+      ]
     },
     "targets": [
       {
@@ -49,9 +96,80 @@
         "stateCapability": true
       }
     ],
-    "serialGroups": [],
+    "serialGroups": [
+      {
+        "id": "serial-example",
+        "serialId": "checkout",
+        "declarationIndex": 0,
+        "file": "tests/example.e2e.ts",
+        "source": {
+          "file": "tests/example.e2e.ts",
+          "line": 1,
+          "column": 1
+        },
+        "titlePath": [
+          "checkout"
+        ],
+        "targetId": "web",
+        "platform": "web",
+        "memberTestIds": [
+          "tests/example.e2e.ts::checkout::retains%20serial%20verdict"
+        ],
+        "status": "failed",
+        "attempts": [
+          {
+            "shard": 2,
+            "id": "018f0f5c-7b2a-7abc-8abc-0123456789ac",
+            "index": 0,
+            "cutRetry": false,
+            "status": "failed",
+            "startedAt": "2026-07-24T12:00:00.000Z",
+            "durationMs": 1250,
+            "members": [
+              {
+                "id": "018f0f5c-7b2a-7abc-8abc-0123456789ad",
+                "index": 0,
+                "testId": "tests/example.e2e.ts::checkout::retains%20serial%20verdict",
+                "status": "failed",
+                "startedAt": "2026-07-24T12:00:00.000Z",
+                "durationMs": 1250,
+                "steps": [],
+                "secondaryErrors": []
+              }
+            ],
+            "artifacts": [],
+            "secondaryErrors": [],
+            "cleanup": "complete"
+          },
+          {
+            "id": "018f0f5c-7b2a-7abc-8abc-0123456789ae",
+            "index": 1,
+            "cutRetry": true,
+            "status": "failed",
+            "startedAt": "2026-07-24T12:00:00.000Z",
+            "durationMs": 0,
+            "members": [
+              {
+                "id": "018f0f5c-7b2a-7abc-8abc-0123456789af",
+                "index": 0,
+                "testId": "tests/example.e2e.ts::checkout::retains%20serial%20verdict",
+                "status": "failed",
+                "startedAt": "2026-07-24T12:00:00.000Z",
+                "durationMs": 0,
+                "steps": [],
+                "secondaryErrors": []
+              }
+            ],
+            "artifacts": [],
+            "secondaryErrors": [],
+            "cleanup": "complete"
+          }
+        ]
+      }
+    ],
     "results": [
       {
+        "shard": 2,
         "id": "4bbfd0a6dbf44ac1018dd6ca1a6243d742b24607aa735b28d57541e1128507d3",
         "testId": "tests/example.e2e.ts::opens%20app",
         "kind": "test",
@@ -74,11 +192,25 @@
         "repeat": 0,
         "selected": true,
         "status": "passed",
+        "expectedFailure": {
+          "reason": "known gap: the cart badge does not update"
+        },
         "attempts": [
           {
+            "shard": 2,
             "id": "018f0f5c-7b2a-7abc-8abc-1123456789ab",
             "index": 0,
             "status": "passed",
+            "expectedFailure": {
+              "reason": "known gap: the cart badge does not update",
+              "error": {
+                "category": "test",
+                "code": "ASSERTION_FAILED",
+                "message": "expected text \"1\", got \"0\"",
+                "retryable": false,
+                "phase": "body"
+              }
+            },
             "startedAt": "2026-07-24T12:00:00.000Z",
             "durationMs": 1000,
             "steps": [
@@ -96,6 +228,7 @@
                 "status": "passed",
                 "startedAt": "2026-07-24T12:00:00.000Z",
                 "durationMs": 4200,
+                "observationTruncated": true,
                 "events": [
                   {
                     "kind": "model",
@@ -142,6 +275,7 @@
                 },
                 "cache": {
                   "mode": "missed",
+                  "recordedBy": { "provider": "example", "model": "model-A" },
                   "reason": "gap",
                   "derived": "minted-token",
                   "replayedActions": 0,
@@ -167,6 +301,7 @@
                 "kind": "agent",
                 "api": "agent.assert",
                 "label": "the result is visible",
+                "actor": "launch-1",
                 "source": {
                   "file": "tests/example.e2e.ts",
                   "line": 3,
@@ -200,6 +335,41 @@
                   "message": "semantic capture timed out",
                   "retryable": false
                 }
+              },
+              {
+                "id": "018f0f5c-7b2a-7abc-8abc-0123456789ab:2",
+                "index": 2,
+                "kind": "step",
+                "api": "test.step",
+                "label": "Check out",
+                "source": {
+                  "file": "tests/example.e2e.ts",
+                  "line": 3,
+                  "column": 1
+                },
+                "status": "passed",
+                "startedAt": "2026-07-24T12:00:01.000Z",
+                "durationMs": 12,
+                "events": [],
+                "artifacts": []
+              },
+              {
+                "id": "018f0f5c-7b2a-7abc-8abc-0123456789ab:3",
+                "index": 3,
+                "kind": "locator",
+                "api": "locator.tap",
+                "label": "getByRole(\"button\", name: \"Pay\")",
+                "parent": 2,
+                "source": {
+                  "file": "tests/example.e2e.ts",
+                  "line": 3,
+                  "column": 1
+                },
+                "status": "passed",
+                "startedAt": "2026-07-24T12:00:01.000Z",
+                "durationMs": 10,
+                "events": [],
+                "artifacts": []
               }
             ],
             "artifacts": [
@@ -222,6 +392,7 @@
                 "mediaType": "video/mp4",
                 "url": "https://recordings.example.com/sessions/abc/replay.mp4",
                 "startedAt": "2026-07-24T12:00:00.000Z",
+                "actor": "launch-1",
                 "redaction": "incomplete",
                 "producer": {
                   "kind": "attempt"
@@ -379,14 +550,149 @@
             "secondaryErrors": [],
             "cleanup": "complete",
             "skip": {
-              "cause": "explicit",
-              "reason": "the demo tenant has a single organization"
+              "cause": "fixme",
+              "reason": "fixme: the demo tenant has a single organization"
             }
           }
         ],
         "skip": {
-          "cause": "explicit",
-          "reason": "the demo tenant has a single organization"
+          "cause": "fixme",
+          "reason": "fixme: the demo tenant has a single organization"
+        }
+      },
+      {
+        "id": "80fe5341cb7c41a943eedcda9a16a1b1f305842b8cfc8bf5f8f5330274b8bf1f",
+        "testId": "tests/example.e2e.ts::checkout::retains%20serial%20verdict",
+        "kind": "test",
+        "tags": [],
+        "declarationIndex": 2,
+        "titlePath": [
+          "checkout",
+          "retains serial verdict"
+        ],
+        "file": "tests/example.e2e.ts",
+        "source": {
+          "file": "tests/example.e2e.ts",
+          "line": 7,
+          "column": 1
+        },
+        "targetId": "web",
+        "platform": "web",
+        "agent": "default",
+        "repeat": 0,
+        "selected": true,
+        "status": "failed",
+        "attempts": [],
+        "serialGroupId": "serial-example"
+      },
+      {
+        "id": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+        "testId": "tests/example.e2e.ts::imports%20a%20report",
+        "kind": "test",
+        "tags": [],
+        "declarationIndex": 3,
+        "titlePath": [
+          "imports a report"
+        ],
+        "file": "tests/example.e2e.ts",
+        "source": {
+          "file": "tests/example.e2e.ts",
+          "line": 16,
+          "column": 1
+        },
+        "targetId": "web",
+        "platform": "web",
+        "agent": "default",
+        "repeat": 0,
+        "selected": false,
+        "status": "skipped",
+        "attempts": [],
+        "skip": {
+          "cause": "filtered",
+          "reason": "the diff reaches none of its tags",
+          "filter": "areas"
+        }
+      },
+      {
+        "id": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+        "testId": "tests/example.e2e.ts::exports%20a%20report",
+        "kind": "test",
+        "tags": [],
+        "declarationIndex": 4,
+        "titlePath": [
+          "exports a report"
+        ],
+        "file": "tests/example.e2e.ts",
+        "source": {
+          "file": "tests/example.e2e.ts",
+          "line": 20,
+          "column": 1
+        },
+        "targetId": "web",
+        "platform": "web",
+        "agent": "default",
+        "repeat": 0,
+        "selected": false,
+        "status": "skipped",
+        "attempts": [],
+        "skip": {
+          "cause": "filtered",
+          "reason": "outside the shard",
+          "otherShard": true
+        }
+      },
+      {
+        "id": "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
+        "testId": "tests/example.e2e.ts::todo%20coverage",
+        "kind": "test",
+        "tags": [],
+        "declarationIndex": 5,
+        "titlePath": [
+          "todo coverage"
+        ],
+        "file": "tests/example.e2e.ts",
+        "source": {
+          "file": "tests/example.e2e.ts",
+          "line": 25,
+          "column": 1
+        },
+        "targetId": "web",
+        "platform": "web",
+        "agent": "default",
+        "repeat": 0,
+        "selected": true,
+        "status": "skipped",
+        "attempts": [],
+        "skip": {
+          "cause": "todo",
+          "reason": "todo"
+        }
+      },
+      {
+        "id": "abababababababababababababababababababababababababababababababab",
+        "testId": "tests/example.e2e.ts::opens%20the%20developer%20tools",
+        "kind": "test",
+        "tags": [],
+        "declarationIndex": 6,
+        "titlePath": [
+          "opens the developer tools"
+        ],
+        "file": "tests/example.e2e.ts",
+        "source": {
+          "file": "tests/example.e2e.ts",
+          "line": 30,
+          "column": 1
+        },
+        "targetId": "web",
+        "platform": "web",
+        "agent": "default",
+        "repeat": 0,
+        "selected": false,
+        "status": "skipped",
+        "attempts": [],
+        "skip": {
+          "cause": "target-unavailable",
+          "reason": "test declares targets [devtools]"
         }
       }
     ],
@@ -406,14 +712,14 @@
       }
     ],
     "summary": {
-      "discovered": 2,
-      "selected": 2,
-      "executed": 2,
+      "discovered": 7,
+      "selected": 4,
+      "executed": 3,
       "passed": 1,
-      "failed": 0,
+      "failed": 1,
       "interrupted": 0,
       "flaky": 0,
-      "skipped": 1
+      "skipped": 2
     },
     "limits": {
       "maxAgentContextBytes": 16384,
@@ -435,6 +741,32 @@
       "maxModelCallsInStep": 0,
       "maxActionStepsInStep": 0
     },
+    "changes": {
+      "base": "0123456789abcdef0123456789abcdef01234567",
+      "files": 3
+    },
+    "filters": [
+      {
+        "name": "areas",
+        "candidates": 2,
+        "excluded": 1,
+        "note": "src/todos/ changed"
+      },
+      {
+        "name": "jev",
+        "candidates": 1,
+        "excluded": 0,
+        "note": "did not finish within 5m, so it leaves nothing out",
+        "outcome": "timed-out"
+      },
+      {
+        "name": "owners",
+        "candidates": 1,
+        "excluded": 0,
+        "note": "failed, so it leaves nothing out: CODEOWNERS not found",
+        "outcome": "failed"
+      }
+    ],
     "carried": {
       "results": [
         {
@@ -513,7 +845,7 @@
                   "cache": {
                     "mode": "missed",
                     "reason": "gap",
-                    "derived": "minted-token",
+                    "derived": "tool-output",
                     "replayedActions": 0,
                     "totalActions": 2
                   },
@@ -632,6 +964,15 @@
           }
         }
       ]
+    },
+    "explore": {
+      "goal": "Explore what this change affects and find bugs in it",
+      "budgets": { "maxSteps": 8, "timeoutMs": 600000 },
+      "ended": "skipped",
+      "summary": "Only README.md changed, and documentation reaches no screen.",
+      "change": { "base": "0123456789abcdef0123456789abcdef01234567", "files": 1 },
+      "steps": [],
+      "findings": []
     }
   }
 }

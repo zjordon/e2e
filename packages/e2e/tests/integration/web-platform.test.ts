@@ -97,6 +97,88 @@ test('a negated toHaveAttribute fails on a plain field that holds the same marke
   await expect(screen.getByLabel('Plain')).not.toHaveAttribute('value', { timeout: 500 });
 });
 
+test('toHaveRole compares the role the tree reads', async ({ app, screen }) => {
+  await app.open('/role-matcher');
+  await expect(screen.getByLabel('Name')).toHaveRole('textbox');
+  await expect(screen.getByLabel('Secret')).toHaveRole('textbox');
+  await expect(screen.getByTestId('logo')).toHaveRole('img');
+  await expect(screen.getByTestId('logo')).toHaveRole('image');
+  await expect(screen.getByTestId('title')).toHaveRole('heading');
+  await expect(screen.getByText('Wi-Fi')).toHaveRole('switch');
+  await expect(screen.getByText('Wi-Fi')).not.toHaveRole('checkbox', { timeout: 200 });
+  await expect(screen.getByTestId('plain')).not.toHaveRole('button', { timeout: 200 });
+  // An editing host reads as a textbox in the tree, though getByRole finds it by its tag's role.
+  await expect(screen.getByRole('heading', { name: 'Untitled' })).toHaveRole('textbox');
+});
+
+test('toHaveRole fails on another role', async ({ app, screen }) => {
+  await app.open('/role-matcher');
+  await expect(screen.getByText('Wi-Fi')).toHaveRole('checkbox', { timeout: 500 });
+});
+
+test('toHaveRole fails on a secure field without its value', async ({ app, screen }) => {
+  await app.open('/role-matcher');
+  await expect(screen.getByLabel('Secret')).toHaveRole('searchbox', { timeout: 300 });
+});
+
+test('toBeEmpty reads an input or textarea by value and anything else by text content', async ({ app, screen }) => {
+  await app.open('/empty-matcher');
+  await expect(screen.getByTestId('blank-input')).toBeEmpty();
+  await expect(screen.getByTestId('blank-textarea')).toBeEmpty();
+  await expect(screen.getByTestId('blank-div')).toBeEmpty();
+  await expect(screen.getByTestId('blank-editor')).toBeEmpty();
+  for (const testId of [
+    'filled-input', 'space-input', 'adopted-input', 'text', 'hidden-text', 'combobox', 'listbox', 'textbox',
+    'aria-textbox', 'select', 'submit', 'checkbox',
+  ]) {
+    await expect(screen.getByTestId(testId), testId).not.toBeEmpty();
+  }
+  await screen.getByTestId('blank-input').fill('typed');
+  await expect(screen.getByTestId('blank-input')).not.toBeEmpty();
+});
+
+test('toBeEmpty is denied on a secure field', async ({ app, screen }) => {
+  await app.open('/empty-matcher');
+  await expect(screen.getByLabel('Secret')).not.toBeEmpty();
+});
+
+test('toBeEditable reads readonly, aria-readonly, and the disabled state', async ({ app, screen }) => {
+  await app.open('/editable-matcher');
+  await expect(screen.getByLabel('Name')).toBeEditable();
+  await expect(screen.getByLabel('Size')).toBeEditable();
+  // A native select reads readonly and ignores aria-readonly.
+  await expect(screen.getByLabel('Size locked')).not.toBeEditable();
+  await expect(screen.getByLabel('Size aria')).toBeEditable();
+  await expect(screen.getByTestId('editor')).toBeEditable();
+  await expect(screen.getByLabel('Notes')).not.toBeEditable();
+  await expect(screen.getByLabel('Total')).toBeEditable({ editable: false });
+  // A fieldset disables the control inside it, though the control has no attribute.
+  await expect(screen.getByLabel('Locked')).not.toBeEditable();
+  await expect(screen.getByLabel('Secret')).not.toBeEditable();
+  // Playwright parity: a native tag ignores aria-readonly, an ARIA role ignores
+  // readonly and folds case, an element inside an editing host is editable.
+  await expect(screen.getByLabel('Aria on input')).toBeEditable();
+  await expect(screen.getByLabel('Upper case')).not.toBeEditable();
+  await expect(screen.getByTestId('editor-line')).toBeEditable();
+  await expect(screen.getByLabel('Pick')).not.toBeEditable();
+  await expect(screen.getByLabel('Attribute on div')).toBeEditable();
+  // An editing host with an aria-readonly role reads that attribute first.
+  await expect(screen.getByLabel('Locked editor')).not.toBeEditable();
+  // An editing host with no ARIA role ignores aria-readonly; a grid cell reads it.
+  await expect(screen.getByTestId('plain-host')).toBeEditable();
+  await expect(screen.getByTestId('grid-cell')).not.toBeEditable();
+});
+
+test('toBeEditable fails on a read-only field', async ({ app, screen }) => {
+  await app.open('/editable-matcher');
+  await expect(screen.getByLabel('Notes')).toBeEditable({ timeout: 500 });
+});
+
+test('toBeEditable fails on a button, negated too', async ({ app, screen }) => {
+  await app.open('/editable-matcher');
+  await expect(screen.getByRole('button', { name: 'Save' })).not.toBeEditable({ timeout: 300 });
+});
+
 test('secure fields refuse value reads', async ({ app, screen }) => {
   await app.open();
   await screen.getByLabel('Password').fill('hunter2');
@@ -327,6 +409,17 @@ test('class assertions poll for a node that arrives late', async ({ app, browser
   await expect(browser).toHaveClass(browser.locator('#late-card'), 'card late', { timeout: 1800 });
 });
 
+test('reads wait for a node that arrives late', async ({ app, browser, screen }) => {
+  await app.open('/classes');
+  expect(await browser.locator('#late-card').getAttribute('class')).toBe('card late');
+  expect(await screen.getByText('Late card').textContent()).toBe('Late card');
+});
+
+test('a read of a node that never arrives fails with LOCATOR_NOT_FOUND', async ({ app, screen }) => {
+  await app.open('/classes');
+  await screen.getByText('Never card').textContent();
+});
+
 test('class assertions on an ambiguous locator fail at once', async ({ app, browser }) => {
   await app.open('/classes');
   await expect(browser).toHaveClass(browser.locator('.dup'), 'dup', { timeout: 1800 });
@@ -335,6 +428,11 @@ test('class assertions on an ambiguous locator fail at once', async ({ app, brow
 test('an empty class attribute is an empty class list', async ({ app, browser }) => {
   await app.open('/classes');
   await expect(browser).toHaveClass(browser.locator('#blank-card'), '');
+});
+
+test('class assertions on a node that never arrives fail as assertions', async ({ app, browser }) => {
+  await app.open('/classes');
+  await expect(browser).toHaveClass(browser.locator('#never-card'), 'card', { timeout: 300 });
 });
 
 test('a missing class attribute is not an empty class list', async ({ app, browser, screen }) => {
@@ -353,20 +451,64 @@ test('a negated toHaveURL ignoreCase fails on a case-folded match', async ({ app
   await app.open('/classes');
   await expect(browser).not.toHaveURL('/CLASSES', { ignoreCase: true, timeout: 300 });
 });
+
+test('a relative toHaveURL prints the expected URL resolved', async ({ app, browser }) => {
+  await app.open('/classes');
+  await expect(browser).toHaveURL('/about', { timeout: 300 });
+});
+
+test('waitForURL reads URL globs, and toHaveURL compares exactly, as in Playwright', async ({ app, browser }) => {
+  await app.open('/classes?tab=a');
+  await browser.waitForURL('**/classes?tab=a');
+  await browser.waitForURL('/class*?tab=*');
+  await browser.waitForURL('**/{about,classes}?tab=a');
+  // toHaveURL reads \`*\` and \`{\` as themselves, so a URL with braces in its query compares exactly.
+  await expect(browser).not.toHaveURL('**/classes?tab=a', { timeout: 300 });
+  await app.open('/classes?filter={"a":1}');
+  await expect(browser).toHaveURL('/classes?filter={"a":1}');
+});
+
+test('a URL glob prints as written', async ({ app, browser }) => {
+  await app.open('/classes');
+  await browser.waitForURL('**/checkout', { timeout: 300 });
+});
 `;
 
-// A predicate, which Playwright accepts and a migrated test may still pass, is
-// refused instead of reading as a pattern that matches everything. An option
-// the call does not take is refused instead of leaving it on its default.
+// A route predicate, which Playwright accepts and a migrated test may still
+// pass, is refused instead of reading as a pattern that matches everything;
+// the two waits take one, as Playwright's do. An option the call does not
+// take is refused instead of leaving it on its default.
 const URL_PATTERNS = `import { test } from '@e2e-dev/web';
 import { expect } from 'e2e';
 
 const toOther: any = (url: URL) => url.pathname === '/other';
 const flag = (name, value) => JSON.parse(JSON.stringify({ [name]: value, timeout: 300 }));
 
-test('waitForResponse with a predicate', async ({ app, browser }) => {
+test('waitForResponse and waitForRequest with a predicate', async ({ app, browser }) => {
   await app.open();
-  await Promise.all([browser.waitForResponse(toOther, { timeout: 2_000 }), browser.goto('/flags')]);
+  const [response, request] = await Promise.all([
+    browser.waitForResponse(async (candidate) => candidate.url.endsWith('/api/flags') && (await candidate.json()).betaBoard === false),
+    browser.waitForRequest((candidate) => candidate.url.endsWith('/api/flags') && candidate.method === 'GET'),
+    browser.goto('/flags'),
+  ]);
+  expect(response.status).toBe(200);
+  expect(response.request.url).toBe(request.url);
+});
+
+test('a predicate that throws fails with its own error', async ({ app, browser }) => {
+  await app.open();
+  await Promise.all([
+    browser.waitForResponse(() => { throw new TypeError('predicate bug'); }),
+    browser.goto('/flags'),
+  ]);
+});
+
+test('an expect in a predicate fails as an assertion', async ({ app, browser }) => {
+  await app.open();
+  await Promise.all([
+    browser.waitForRequest((candidate) => { expect(candidate.method).toBe('POST'); return true; }),
+    browser.goto('/flags'),
+  ]);
 });
 
 test('route with a predicate', async ({ app, browser, screen }) => {
@@ -407,6 +549,16 @@ test('an option toHaveTitle does not take is refused', async ({ app, browser }) 
 test('an option waitForURL does not take is refused', async ({ app, browser }) => {
   await app.open();
   await browser.waitForURL('/', flag('waitUntil', 'load'));
+});
+
+test('an option waitForResponse does not take is refused', async ({ app, browser }) => {
+  await app.open();
+  await browser.waitForResponse('**/api/flags', flag('signal', null));
+});
+
+test('an option waitForRequest does not take is refused', async ({ app, browser }) => {
+  await app.open();
+  await browser.waitForRequest('**/api/flags', flag('signal', null));
 });
 `;
 
@@ -452,8 +604,13 @@ describe('web platform integration', () => {
     'clicks hold the modifiers they name',
     'a viewport set before the first navigation holds through app.open',
     'an empty class attribute is an empty class list',
+    'reads wait for a node that arrives late',
     'toHaveURL ignoreCase folds the comparison',
+    'waitForURL reads URL globs, and toHaveURL compares exactly, as in Playwright',
     'string and RegExp URL patterns match what they name',
+    'toHaveRole compares the role the tree reads',
+    'toBeEmpty reads an input or textarea by value and anything else by text content',
+    'toBeEditable reads readonly, aria-readonly, and the disabled state',
   ])('passes %s', (title) => {
     const result = resultByTitle(outcome, title);
     expect(result.status, JSON.stringify(result.attempts[0]?.error)).toBe('passed');
@@ -480,7 +637,13 @@ describe('web platform integration', () => {
     expect(result.status).toBe('failed');
     const error = result.attempts[0]!.error;
     expect(error?.code).toBe('ACTION_FAILED');
-    const triggerMs = Number(/^no download started within 500ms; the trigger resolved after (\d+)ms$/.exec(error?.message ?? '')?.[1]);
+    const timing = /^no download started within (\d+)ms; the trigger resolved after (\d+)ms$/.exec(error?.message ?? '');
+    expect(timing).not.toBeNull();
+    // The operation reports its remaining budget after setup, capped by the requested 500ms.
+    const waitMs = Number(timing?.[1]);
+    expect(waitMs).toBeGreaterThan(0);
+    expect(waitMs).toBeLessThanOrEqual(500);
+    const triggerMs = Number(timing?.[2]);
     // The trigger sleeps 200ms; a timer can fire a millisecond or two early.
     expect(triggerMs).toBeGreaterThanOrEqual(190);
   });
@@ -517,6 +680,44 @@ describe('web platform integration', () => {
     expect(control.status).toBe('failed');
     expect(control.attempts[0]!.error?.code).toBe('ASSERTION_FAILED');
     expect(control.attempts[0]!.error?.message).toContain('observed: attribute "value" "marker-5e0c"');
+  });
+
+  it('fails toHaveRole on a switch asked for a checkbox, naming both roles', () => {
+    const result = resultByTitle(outcome, 'toHaveRole fails on another role');
+    expect(result.status).toBe('failed');
+    expect(result.attempts[0]!.error?.code).toBe('ASSERTION_FAILED');
+    expect(result.attempts[0]!.error?.message).toContain('expected: role "checkbox"\nobserved: role "switch"');
+  });
+
+  it('fails toHaveRole on a password field and keeps its value out of the result', () => {
+    const result = resultByTitle(outcome, 'toHaveRole fails on a secure field without its value');
+    expect(result.status).toBe('failed');
+    expect(result.attempts[0]!.error?.code).toBe('ASSERTION_FAILED');
+    expect(result.attempts[0]!.error?.message).toContain('expected: role "searchbox"\nobserved: role "textbox"');
+    expect(JSON.stringify(result)).not.toContain('marker-7c1f');
+  });
+
+  it('denies toBeEmpty on a password field and keeps its value out of the result', () => {
+    const result = resultByTitle(outcome, 'toBeEmpty is denied on a secure field');
+    expect(result.status).toBe('failed');
+    expect(result.attempts[0]!.error?.code).toBe('POLICY_DENIED');
+    expect(JSON.stringify(result)).not.toContain('marker-9d2a');
+  });
+
+  it('fails toBeEditable on a read-only textarea, naming why', () => {
+    const result = resultByTitle(outcome, 'toBeEditable fails on a read-only field');
+    expect(result.status).toBe('failed');
+    expect(result.attempts[0]!.error?.code).toBe('ASSERTION_FAILED');
+    expect(result.attempts[0]!.error?.message).toContain('expected: editable\nobserved: read-only');
+  });
+
+  it('fails a negated toBeEditable on a button, naming its role', () => {
+    const result = resultByTitle(outcome, 'toBeEditable fails on a button, negated too');
+    expect(result.status).toBe('failed');
+    expect(result.attempts[0]!.error?.code).toBe('ASSERTION_FAILED');
+    expect(result.attempts[0]!.error?.message).toContain(
+      'expected: not editable\nobserved: role "button", no read-only state',
+    );
   });
 
   it('denies secure value reads with POLICY_DENIED', () => {
@@ -625,8 +826,7 @@ describe('web platform integration', () => {
     expect(tapStep?.artifacts ?? []).toHaveLength(0);
     const download = attempt.artifacts.find((artifact) => artifact.kind === 'download');
     expect(download?.path).toContain('downloads/');
-    // Bytes the app served, not rewritten by the runner: the record says so.
-    expect(download).toMatchObject({ redaction: 'incomplete', mediaType: 'text/csv' });
+    expect(download).toMatchObject({ mediaType: 'text/csv', redaction: 'incomplete' });
   });
 
   it('keeps a class assertion polling while the node is missing and passes once it arrives', () => {
@@ -636,12 +836,29 @@ describe('web platform integration', () => {
     expect(step?.durationMs).toBeGreaterThan(500);
   });
 
+  it('fails a read of a node that never arrives with LOCATOR_NOT_FOUND once the action timeout has run', () => {
+    const result = resultByTitle(outcome, 'a read of a node that never arrives fails with LOCATOR_NOT_FOUND');
+    expect(result.status).toBe('failed');
+    expect(result.attempts[0]!.error?.code).toBe('LOCATOR_NOT_FOUND');
+    expect(result.attempts[0]!.error?.message).toContain('Never card');
+    expect(result.attempts[0]!.durationMs).toBeGreaterThanOrEqual(5_000);
+  });
+
   it('fails a class assertion on an ambiguous locator with LOCATOR_AMBIGUOUS before the deadline', () => {
     const result = resultByTitle(outcome, 'class assertions on an ambiguous locator fail at once');
     expect(result.status).toBe('failed');
     expect(result.attempts[0]!.error?.code).toBe('LOCATOR_AMBIGUOUS');
     const step = result.attempts[0]!.steps.find((candidate) => candidate.api === 'expect.toHaveClass');
     expect(step?.durationMs).toBeLessThan(1800);
+  });
+
+  it('fails a class assertion on a node that never arrives as ASSERTION_FAILED observing no node', () => {
+    const result = resultByTitle(outcome, 'class assertions on a node that never arrives fail as assertions');
+    expect(result.status).toBe('failed');
+    expect(result.attempts[0]!.error?.code).toBe('ASSERTION_FAILED');
+    expect(result.attempts[0]!.error?.message).toContain('observed: no node');
+    const step = result.attempts[0]!.steps.find((candidate) => candidate.api === 'expect.toHaveClass');
+    expect(step?.durationMs).toBeLessThan(3000);
   });
 
   it('matches an empty class string against no class attribute only when one is present', () => {
@@ -655,11 +872,48 @@ describe('web platform integration', () => {
     const negated = resultByTitle(outcome, 'a negated toHaveURL ignoreCase fails on a case-folded match');
     expect(negated.status).toBe('failed');
     expect(negated.attempts[0]!.error?.code).toBe('ASSERTION_FAILED');
-    expect(negated.attempts[0]!.error?.message).toContain('expected: not URL /CLASSES (ignoring case)');
+    expect(negated.attempts[0]!.error?.message).toContain(`expected: not URL ${new URL('/CLASSES', app.url).href} (ignoring case)`);
+  });
+
+  it('prints a URL glob as written, not resolved into a URL nothing matches', () => {
+    const result = resultByTitle(outcome, 'a URL glob prints as written');
+    expect(result.status).toBe('failed');
+    expect(result.attempts[0]!.error?.code).toBe('ASSERTION_FAILED');
+    expect(result.attempts[0]!.error?.message).toContain(
+      `browser.waitForURL failed\nexpected: URL **/checkout\nobserved: URL ${new URL('/classes', app.url).href}`,
+    );
+  });
+
+  it('prints a relative toHaveURL expectation resolved against the app URL, like the observed one', () => {
+    const result = resultByTitle(outcome, 'a relative toHaveURL prints the expected URL resolved');
+    expect(result.attempts[0]!.error?.code).toBe('ASSERTION_FAILED');
+    expect(result.attempts[0]!.error?.message).toContain(
+      `expected: URL ${new URL('/about', app.url).href}\nobserved: URL ${new URL('/classes', app.url).href}`,
+    );
+  });
+
+  it('waits for a response and a request a predicate accepts, labeled as a predicate', () => {
+    const result = resultByTitle(outcome, 'waitForResponse and waitForRequest with a predicate');
+    expect(result.status).toBe('passed');
+    const waits = result.attempts[0]!.steps.filter((step) => step.api === 'browser.waitForResponse' || step.api === 'browser.waitForRequest');
+    expect(waits.map(({ api, label, status }) => ({ api, label, status }))).toEqual([
+      { api: 'browser.waitForResponse', label: 'predicate', status: 'passed' },
+      { api: 'browser.waitForRequest', label: 'predicate', status: 'passed' },
+    ]);
   });
 
   it.each([
-    ['waitForResponse with a predicate', 'browser.waitForResponse'],
+    ['a predicate that throws fails with its own error', 'browser.waitForResponse', 'ERROR', 'predicate bug'],
+    ['an expect in a predicate fails as an assertion', 'browser.waitForRequest', 'ASSERTION_FAILED', 'POST'],
+  ])('%s', (title, api, code, message) => {
+    const result = resultByTitle(outcome, title);
+    expect(result.status).toBe('failed');
+    const attempt = result.attempts[0]!;
+    expect(attempt.error).toMatchObject({ code, message: expect.stringContaining(message) });
+    expect(attempt.steps.find((step) => step.status === 'failed')?.api).toBe(api);
+  });
+
+  it.each([
     ['route with a predicate', 'browser.route'],
     ['unroute with a predicate', 'browser.unroute'],
   ])('%s fails with INVALID_ARGUMENT at %s', (title, api) => {
@@ -667,13 +921,15 @@ describe('web platform integration', () => {
     expect(result.status).toBe('failed');
     const attempt = result.attempts[0]!;
     expect(attempt.error?.code).toBe('INVALID_ARGUMENT');
-    expect(attempt.error?.message).toContain('string or RegExp');
+    expect(attempt.error?.message).toContain('string, RegExp, or { method, url }');
     expect(attempt.steps.find((step) => step.status === 'failed')?.api).toBe(api);
   });
 
   it.each([
     ['an option toHaveTitle does not take is refused', 'expect.toHaveTitle options has no key "ignoreCase"'],
     ['an option waitForURL does not take is refused', 'browser.waitForURL options has no key "waitUntil"'],
+    ['an option waitForResponse does not take is refused', 'browser.waitForResponse options has no key "signal"'],
+    ['an option waitForRequest does not take is refused', 'browser.waitForRequest options has no key "signal"'],
   ])('%s', (title, message) => {
     const result = resultByTitle(outcome, title);
     expect(result.status).toBe('failed');

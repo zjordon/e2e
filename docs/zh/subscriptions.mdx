@@ -1,0 +1,328 @@
+---
+title: 订阅
+description: "使用你已付费的套餐运行 AI 测试步骤，例如 ChatGPT Plus 或 Pro、GitHub Copilot、OpenCode Console、SuperGrok、Claude Max 或 Team 额度，或 Claude Code、Codex 登录信息。"
+"og:image": "https://e2e.com/docs/images/og/subscriptions.png?v=174d49a0e9"
+"twitter:image": "https://e2e.com/docs/images/og/subscriptions.png?v=174d49a0e9"
+---
+
+使用你已付费的套餐运行智能体步骤。登录一次，然后在 `e2e.config.ts` 中使用套餐的模型。
+
+| 套餐 | 连接方式 |
+| --- | --- |
+| ChatGPT Plus 或 Pro | `npx e2e login openai` |
+| GitHub Copilot | `npx e2e login github-copilot` |
+| OpenCode Console（OpenCode Zen 和 OpenCode Go） | `npx e2e login opencode-console` |
+| SuperGrok 或 X Premium+ | `npx e2e login spacexsi` |
+| Claude Max 或 Team（Claude Code） | API 密钥，费用从套餐每月 API 额度中扣除，不占用套餐使用限额 |
+| Claude Code 或 Codex 登录信息 | [使用编码智能体运行步骤](#use-your-coding-agent) |
+
+## 配置
+
+新项目运行 `e2e init` 并选择你的套餐（[快速开始](/quickstart)）。已有项目则安装包、登录，并在 `e2e.config.ts` 中设置 `agents: { default: agent }`。
+
+<Tabs>
+  <Tab title="ChatGPT">
+<CodeGroup>
+```bash npm
+npm install -D ai @ai-sdk/openai
+npx e2e login openai
+```
+
+```bash pnpm
+pnpm add -D ai @ai-sdk/openai
+pnpm exec e2e login openai
+```
+
+```bash bun
+bun add -d ai @ai-sdk/openai
+bunx e2e login openai
+```
+</CodeGroup>
+
+```ts title="Model setup"
+import { chatgpt } from 'e2e/oauth/chatgpt';
+
+const agent = { model: chatgpt('gpt-6-luna') };
+```
+  </Tab>
+  <Tab title="GitHub Copilot">
+<CodeGroup>
+```bash npm
+npm install -D ai @ai-sdk/openai-compatible @ai-sdk/openai
+npx e2e login github-copilot
+```
+
+```bash pnpm
+pnpm add -D ai @ai-sdk/openai-compatible @ai-sdk/openai
+pnpm exec e2e login github-copilot
+```
+
+```bash bun
+bun add -d ai @ai-sdk/openai-compatible @ai-sdk/openai
+bunx e2e login github-copilot
+```
+</CodeGroup>
+
+```ts title="Model setup"
+import { copilot } from 'e2e/oauth/copilot';
+
+const agent = { model: copilot('claude-sonnet-5') };
+```
+
+套餐提供哪些模型由 GitHub 决定；参阅[选择模型](#pick-a-model)。
+  </Tab>
+  <Tab title="OpenCode Console">
+<CodeGroup>
+```bash npm
+npm install -D ai @ai-sdk/openai-compatible @ai-sdk/openai @ai-sdk/anthropic @ai-sdk/google
+npx e2e login opencode-console
+```
+
+```bash pnpm
+pnpm add -D ai @ai-sdk/openai-compatible @ai-sdk/openai @ai-sdk/anthropic @ai-sdk/google
+pnpm exec e2e login opencode-console
+```
+
+```bash bun
+bun add -d ai @ai-sdk/openai-compatible @ai-sdk/openai @ai-sdk/anthropic @ai-sdk/google
+bunx e2e login opencode-console
+```
+</CodeGroup>
+
+```ts title="Model setup"
+import { opencodeConsole } from 'e2e/oauth/opencode-console';
+
+// OpenCode Zen, billed to the workspace's credits
+const agent = { model: opencodeConsole('deepseek-v4.1-flash') };
+// OpenCode Go, billed to your Go subscription
+const goAgent = { model: opencodeConsole('go/deepseek-v4.1-flash') };
+```
+
+在 Anthropic 路由上，未设置 `maxOutputTokens` 时请求默认值为 8192，这样 Anthropic SDK 不会将未知的 OpenCode 模型 ID 限制在 4096。
+  </Tab>
+  <Tab title="SuperGrok">
+<CodeGroup>
+```bash npm
+npm install -D ai @ai-sdk/xai
+npx e2e login spacexsi
+```
+
+```bash pnpm
+pnpm add -D ai @ai-sdk/xai
+pnpm exec e2e login spacexsi
+```
+
+```bash bun
+bun add -d ai @ai-sdk/xai
+bunx e2e login spacexsi
+```
+</CodeGroup>
+
+```ts title="Model setup"
+import { grok } from 'e2e/oauth/grok';
+
+const agent = { model: grok('grok-4') };
+```
+  </Tab>
+  <Tab title="Claude Max 或 Team">
+Claude 套餐不提供供其他应用使用的登录方式。要使用 Claude Code 自身的登录信息，在 Claude Code 上运行智能体步骤，参阅[使用编码智能体](#use-your-coding-agent)。要在新项目中使用套餐的 API 额度，在 `e2e init` 中为模型选择 **Skip for now**。然后：
+
+1. 在 claude.ai 中关联一个 Claude Console 组织。Max 用户前往 Settings > Billing。Team 套餐的 Owner 或 Primary Owner 前往 Organization settings > Billing。参阅 [Anthropic 指南](https://support.claude.com/en/articles/17154008-monthly-api-credits-for-max-and-team-plans)。
+2. 在该组织中创建 API 密钥，将其设为 `ANTHROPIC_API_KEY`。
+3. 安装包并设置模型：
+
+<CodeGroup>
+```bash npm
+npm install -D ai @ai-sdk/anthropic
+```
+
+```bash pnpm
+pnpm add -D ai @ai-sdk/anthropic
+```
+
+```bash bun
+bun add -d ai @ai-sdk/anthropic
+```
+</CodeGroup>
+
+```ts title="Model setup"
+import { anthropic } from '@ai-sdk/anthropic';
+
+const agent = { model: anthropic('claude-sonnet-5-5') };
+```
+
+在 `e2e.config.ts` 中设置 `agents: { default: agent }`。
+
+未使用的额度会在每个计费周期结束时过期。其他 Claude 套餐没有 API 额度。使用这些套餐时，请选择 [API 提供方](/models)，或通过 Copilot 套餐使用 Claude 模型。
+  </Tab>
+</Tabs>
+
+## 选择模型
+
+`e2e models` 列出你的登录账号可用的模型 ID：
+
+<CodeGroup>
+```bash npm
+npx e2e models            # every stored login
+npx e2e models openai     # one provider
+```
+
+```bash pnpm
+pnpm exec e2e models            # every stored login
+pnpm exec e2e models openai     # one provider
+```
+
+```bash bun
+bunx e2e models            # every stored login
+bunx e2e models openai     # one provider
+```
+</CodeGroup>
+
+ID 不一定与厂商应用中显示的名称相同。
+
+设置 `OPENCODE_API_KEY` 后，`e2e models opencode-console` 会列出该密钥提供的模型 ID，`opencodeConsole()` 也会使用同一密钥替代登录信息。
+
+- **Copilot** 会标记 `not enabled`（在你的 GitHub Copilot 设置中启用，或联系组织管理员）和 `no chat or responses`（选择其他模型）。Copilot Free 仅通过[自动模型选择](https://docs.github.com/en/copilot/get-started/plans)提供模型，因此调用特定模型 ID 通常会失败；请选择其他 ID 或 [API 提供方](/models)。
+- **OpenCode Console** 仅在你拥有 Go 时列出 `go/` 模型，并隐藏已禁用或免费的 Zen 模型。对于 chat completions 模型，在 `providerOptions` 中使用 `opencode` 作为键；其他模型则使用 `openai`、`anthropic` 或 `google`。
+
+## 登录帮助
+
+- **ChatGPT** 会打开浏览器。传入 `--device` 可改为使用设备代码。
+- **Copilot** 会复用你的 GitHub CLI（`gh`）登录信息。如果没有 `gh`，传入 `--client-id` 指定你自己的已启用设备流程的 GitHub OAuth 应用（GitHub Enterprise 用户请添加 `--enterprise-url`）。
+- **OpenCode Console** 会打印设备代码以在你的工作区中批准。以后要切换工作区，请运行 `npx e2e logout opencode-console` 后重新登录。
+- **SuperGrok** 会打印设备代码和验证 URL。
+
+不带参数运行 `npx e2e login` 可查看已连接的账号，`npx e2e logout` 可移除账号。过期的令牌会自动刷新（包括在并行工作进程之间）。如果已保存的登录信息停止工作，e2e 会告诉你重新运行哪个 `npx e2e login <provider>` 命令。所有标志见 [CLI 参考](/reference/cli#e2e-login)。
+
+## CI
+
+在 CI 中使用 API 密钥。Claude Max 或 Team 已经使用 API 密钥。对于 OpenCode Console，将 `OPENCODE_API_KEY` 设为 OpenCode Go 订阅 API 密钥，或在 Console 中创建的服务账号 API 密钥（先进入 Service Accounts，再进入 API Keys）。对于 ChatGPT、Copilot 和 SuperGrok，使用 [API 提供方](/models)。
+
+[`E2E_OAUTH_CREDENTIALS`](/reference/environment) 可以将已保存的登录信息提供给 CI，但 e2e 不会将刷新后的令牌写回其中。使用轮换刷新令牌的登录信息只能在 CI 中短期使用。
+
+## 使用编码智能体
+
+`@e2e-dev/acp` 通过 [Agent Client Protocol](https://agentclientprotocol.com) 在 Claude Code 或 Codex 上运行所有智能体步骤和 [`e2e explore`](/explore)。智能体使用自己的登录信息或 API 密钥登录，因此 e2e 无需模型提供方。
+
+智能体获得 `complete_step`，以及针对测试目标引擎支持的动作所提供的内置智能体操作工具。运行器记录每个操作，因此步骤可在不调用智能体的情况下从[缓存](/cache)回放。测试无需修改。
+
+<Tabs>
+  <Tab title="Claude Code">
+安装该包和 Zed 的 Claude Code 适配器。通过 `claude` 登录，或设置 `ANTHROPIC_API_KEY`。
+
+<CodeGroup>
+```bash npm
+npm install -D @e2e-dev/acp @agentclientprotocol/claude-agent-acp
+```
+
+```bash pnpm
+pnpm add -D @e2e-dev/acp @agentclientprotocol/claude-agent-acp
+```
+
+```bash bun
+bun add -d @e2e-dev/acp @agentclientprotocol/claude-agent-acp
+```
+</CodeGroup>
+
+```ts title="e2e.config.ts"
+import type { E2EConfig } from 'e2e';
+import { web } from '@e2e-dev/web';
+import { claudeCode } from '@e2e-dev/acp';
+
+export default {
+  targets: [{ engine: web(), app: { url: 'http://localhost:3000' } }],
+  agents: { default: { executor: claudeCode({ model: 'sonnet' }) } },
+} satisfies E2EConfig;
+```
+  </Tab>
+  <Tab title="Codex">
+安装该包和 Codex 适配器，然后通过 `codex login` 登录，或设置 `OPENAI_API_KEY` 或 `CODEX_API_KEY`。当 Codex 没有登录时，`codex()` 可以使用该密钥登录。Codex 会将其保留为登录信息，直到你运行 `codex logout`。默认存储将其保存在 `CODEX_HOME/auth.json` 中。密钥优先级和登录规则请参阅[环境参考](/reference/environment#model)。
+
+如果 `APP_SERVER_LOGS` 有非空值，请使用已保存的登录信息。`codex()` 会跳过 API 密钥登录，因为适配器会以明文记录凭据。
+
+要让这两个环境变量密钥都不传入 Codex，请传入 `env: { CODEX_API_KEY: '', OPENAI_API_KEY: '' }`。这会保留任何已保存的登录信息。在全新的 `CODEX_HOME` 上，请单独运行第一个会话，以便 Codex 干净地初始化其本地状态。
+
+<CodeGroup>
+```bash npm
+npm install -D @e2e-dev/acp @agentclientprotocol/codex-acp
+```
+
+```bash pnpm
+pnpm add -D @e2e-dev/acp @agentclientprotocol/codex-acp
+```
+
+```bash bun
+bun add -d @e2e-dev/acp @agentclientprotocol/codex-acp
+```
+</CodeGroup>
+
+```ts title="e2e.config.ts"
+import type { E2EConfig } from 'e2e';
+import { web } from '@e2e-dev/web';
+import { codex } from '@e2e-dev/acp';
+
+export default {
+  targets: [{ engine: web(), app: { url: 'http://localhost:3000' } }],
+  agents: { default: { executor: codex() } },
+} satisfies E2EConfig;
+```
+  </Tab>
+</Tabs>
+
+`claudeCode()` 和 `codex()` 接受以下选项：
+
+| 选项 | 作用 |
+| --- | --- |
+| `model` | 要使用的模型（例如 `'sonnet'`）。默认为智能体自身的默认模型；如果不受支持，错误会列出可用模型。 |
+| `env` | 传给智能体进程的额外环境变量。 |
+| `system` | 追加到智能体初始提示词中的额外指令。 |
+| `name` | 报告中为此执行器显示的标签。 |
+
+### 智能体可以使用什么
+
+智能体只能获得步骤工具。使用它自身工具（如 shell 命令或网页搜索）执行的操作不会被记录，也无法回放。
+
+- 两种预设都会禁用智能体自身的工具、用户 MCP 服务器、shell 命令和网页搜索。会话在空的临时目录中启动，e2e 的 ACP 客户端不提供文件系统或终端访问权限。
+- e2e 会批准步骤工具的权限请求，并拒绝所有其他请求。
+- 如果智能体仍运行了自身工具，e2e 会使步骤失败并关闭会话，以便后续步骤从干净状态启动。
+
+<Accordion title="各预设的隔离详情">
+- **Claude Code：** 不加载用户/项目/本地设置、不使用已保存的会话，也不绕过权限提示。
+- **Codex：** 只读模式，禁用应用、插件、浏览器、计算机操作和 shell 快照（会将环境变量密钥复制到磁盘）。如果 Codex 启动了子智能体，e2e 会像处理其他未授权工具一样使步骤失败。
+</Accordion>
+
+### 机密值
+
+机密值参数仅以名称传给智能体。当测试目标引擎支持填入机密值时，智能体调用 `type_secret`，由运行器输入实际值，与内置智能体相同。
+
+智能体进程接收你的环境，但不包含 `E2E_SECRET_*` 和 `E2E_USER_*` 变量。
+
+<Warning>
+其他变量中的机密值会传给智能体。例如 `secrets: { apiKey: process.env.API_KEY }` 背后的 `API_KEY`，或某个 `E2E_SECRET_*` 值复制来源的变量。仅将机密值保存在 `E2E_SECRET_*` 和 `E2E_USER_*` 中。
+</Warning>
+
+<AccordionGroup>
+  <Accordion title="测试如何运行">
+一个智能体会话服务于一次测试尝试。第一个无法从缓存回放的智能体步骤会启动会话。之后每个步骤都是同一对话中的一条新消息，会话在尝试结束时关闭，或在出现 `POLICY_DENIED` 步骤时提前关闭。
+
+每条消息包含步骤、非机密值参数、此前完成的步骤，以及当前屏幕。操作结果说明屏幕发生了哪些变化，`screenshot` 则以图像形式传给智能体。
+
+断言不能改变屏幕。`observe`、`screenshot`、滚动和悬停仍可使用。与内置智能体一样，智能体通过 `complete_step` 结束每个步骤：结果为 `passed`、`failed`，或附带错误码的 `blocked`。
+  </Accordion>
+  <Accordion title="限制">
+  - Agent Client Protocol 不报告模型请求。每轮提示词按一次模型调用计入 `maxModelCalls`；智能体提供 token 用量和费用时，也会记录。`maxSteps` 和步骤超时限制该轮交互。
+  - `waitFor` 和 `extract` 在 agents 条目配置了 `judge` 或 `model` 时使用它们运行。否则，智能体会在每次测试尝试的第二个无工具会话中回答它们。在该模式下，`vision` 需要支持在提示词中接收图像的智能体。
+  - 包含 `executor` 的 agents 条目不接受 `tools`，因此智能体无法获得通过 `defineTool` 定义的项目工具。
+  </Accordion>
+</AccordionGroup>
+
+## 下一步
+
+<CardGroup cols={2}>
+  <Card title="模型" icon="brain" href="/models">
+    改用 API 密钥、网关或本地模型。
+  </Card>
+  <Card title="智能体与角色" icon="users" href="/agents">
+    为测试提供不同的模型和指令。
+  </Card>
+</CardGroup>

@@ -3,6 +3,7 @@
  * a headline with the counts and what the run spent, the run-level errors,
  * one block per test that failed with the step it went wrong at and the
  * agent's last word, the flaky tests folded away with the same block each,
+ * what the run's test filters left out, folded away with each reason,
  * and every test folded away under that as one table, a row per file with
  * its counts and time above the rows of its tests. A green run is the
  * headline, the folds, and the footer: nothing to read unless the reader
@@ -19,18 +20,22 @@
  */
 
 import path from 'node:path';
-import { collapseText } from '../internal/text.ts';
-import type { Report1Document, ReportError, ReportExplore, ReportExploreFinding, ReportResult, ReportStep, ReportTarget } from './build.ts';
+import { collapseText } from '@e2e-dev/core/lib/internal/text';
+import { builtin } from './builtin-id.ts';
+import type { Report1Document, ReportChanges, ReportError, ReportExplore, ReportExploreFinding, ReportFilter, ReportResult, ReportStep, ReportTarget } from './build.ts';
 import { ENDED_TEXT, orderFindings, SEVERITY_WORDS, stepCountParts } from './explore-text.ts';
-import { formatCost, formatTokens, repeatSuffix, statusBucket, tally, type Counters } from './format.ts';
+import { filterDecision, formatCost, formatTokens, repeatSuffix, shortCommit, statusBucket, tally, type Counters } from './format.ts';
+import { leftOutTests } from './left-out.ts';
 import { repeatGroups, repeatLine, repeatSummary, type RepeatGroup } from './repeats.ts';
 import {
+  appErrorLines,
   attemptsLine,
   detailLines,
   evidenceOf,
   failedStepOf,
   type FailedStep,
   failureSource,
+  hasAuthoredLabel,
   lastTurnLines,
   MAX_DETAIL_CHARS,
   screenLines,
@@ -41,8 +46,8 @@ import {
 import { cell, code, formatDuration, link, MAX_ID_CHARS, MAX_PATH_CHARS, MAX_TITLE_CHARS, plural } from './markdown-text.ts';
 import { outcome, type Outcome } from './outcome.ts';
 import { isExploreVerdict } from './traces.ts';
-import { toPosixPath, writeTextReport } from './write.ts';
-import type { Reporter, ReporterSummary } from '../types.ts';
+import { posixRelative } from './write.ts';
+import type { Reporter } from '../run-types.ts';
 
 type ReportRun = Report1Document['run'];
 type ReportArtifact = ReportResult['attempts'][number]['artifacts'][number];
@@ -88,6 +93,8 @@ const MAX_FINDINGS = 30;
 const MAX_EVIDENCE_PATHS = 4;
 const MAX_ASSESSMENT_CHARS = 2_000;
 const MAX_GOAL_CHARS = 400;
+const MAX_LEFT_OUT_ROWS = 50;
+const SITE_URL = 'https://e2e.com';
 const TRUNCATED_NOTE = '_Truncated to fit a pull request comment; the full report is in `report.json`._';
 
 /** A result with what it left behind, read once. */
@@ -137,9 +144,61 @@ function runIcon(run: ReportRun, results: readonly ReportResult[]): string {
   return ICON.passed;
 }
 
-function headline(run: ReportRun, results: readonly ReportResult[], options: MarkdownReportOptions): string {
+/**
+ * The headline: the counts, and how many tests the test filters left out,
+ * so a filtered pull request run never reads as the whole suite passing.
+ */
+function headline(run: ReportRun, results: readonly ReportResult[], counts: ReadonlyMap<string, number>, options: MarkdownReportOptions): string {
   const summary = countText(tally(results)) || (run.errors.length > 0 ? 'no tests ran' : 'no tests selected');
-  return `### ${runIcon(run, results)} ${pageName(options)}: ${summary}`;
+  const leftOut = totalLeftOut(counts);
+  return `### ${runIcon(run, results)} ${pageName(options)}: ${summary}${leftOut === 0 ? '' : `, ${leftOut} left out by filters`}`;
+}
+
+/** How many tests the test filters left out in all, from `leftOutTests`' counts: a test is left out by one filter. */
+function totalLeftOut(counts: ReadonlyMap<string, number>): number {
+  return [...counts.values()].reduce((total, count) => total + count, 0);
+}
+
+/** `` `affected` kept 7 of 42 tests, left out 35 (note) ``: what one filter decided, its tests left out from `counts`. */
+function filterLine(record: ReportFilter, counts: ReadonlyMap<string, number>): string {
+  const note = record.note === undefined ? '' : ` (${cell(record.note)})`;
+  return `**Filter** ${code(record.name, MAX_ID_CHARS)} ${filterDecision(record.candidates, counts.get(record.name) ?? 0)}${note}`;
+}
+
+/**
+ * What the test filters judged (`12 files changed since abc1234`), or why
+ * no filter ran. Nothing for a run without `--changed-since`.
+ */
+function changesLine(changes: ReportChanges | undefined): string | undefined {
+  if (changes === undefined) return undefined;
+  // Checking `base` first narrows the union, so `files` and `base` are known below.
+  if (changes.base === undefined) return `**Filters** none ran: ${cell(changes.skipped)}`;
+  if (changes.skipped !== undefined) return `**Filters** none ran: ${cell(changes.skipped)}`;
+  return `**Change** ${plural(changes.files, 'file')} changed since ${code(shortCommit(changes.base))}`;
+}
+
+/**
+ * What the run's test filters decided: the change they judged, a line per
+ * filter, then what they left out folded away as one table with each
+ * reason, capped, the target named when there is more than one. Every count
+ * of tests left out comes from `counts`, read off the results. Nothing when
+ * the run named no filter.
+ */
+function filtersSection(run: ReportRun, manyTargets: boolean, counts: ReadonlyMap<string, number>): string[] {
+  const records = run.filters ?? [];
+  const leftOut = run.results.filter((result) => result.skip?.filter !== undefined);
+  const withTarget = manyTargets || new Set(leftOut.map((result) => result.targetId)).size > 1;
+  const changes = changesLine(run.changes);
+  const said = [...(changes === undefined ? [] : [changes]), ...records.map((record) => filterLine(record, counts))];
+  const parts = said.length === 0 ? [] : [said.join('  \n')];
+  if (leftOut.length === 0) return parts;
+  const lines = [row(['Test', 'Filter', 'Reason']), row(['---', '---', '---'])];
+  for (const result of leftOut.slice(0, MAX_LEFT_OUT_ROWS)) {
+    lines.push(row([`${fileLabel(result.file, result.targetId, withTarget)} › ${testName(result)}`, code(result.skip?.filter ?? '', MAX_ID_CHARS), cell(result.skip?.reason ?? '')]));
+  }
+  if (leftOut.length > MAX_LEFT_OUT_ROWS) lines.push(row([`and ${leftOut.length - MAX_LEFT_OUT_ROWS} more in report.json`, '', '']));
+  const summary = `${plural(totalLeftOut(counts), 'test')} left out by filters`;
+  return [...parts, ...(parts.length === 0 ? [] : ['']), ['<details>', `<summary>${summary}</summary>`, '', lines.join('\n'), '</details>'].join('\n')];
 }
 
 /** The model calls an agent step made; the step's metrics are the source of truth. */
@@ -212,15 +271,20 @@ function evidence(artifacts: readonly ReportArtifact[], options: MarkdownReportO
 
 /**
  * `at step 6 of 6: \`expect.toBeHidden getByRole(...)\`, after 15.1s and 12
- * model calls`: where a failure happened, how long the step ran, and what
- * the agent spent on it. A step that is not the agent's reads as the one
+ * model calls`: where a failure happened (and the `test.step` it was in),
+ * how long the step ran, and what the agent spent on it. A step that is not the agent's reads as the one
  * call it was; an agent step's label is the sentence the author wrote.
  */
 function stepClause(steps: readonly ReportStep[], at: { index: number; step: FailedStep }): string {
   const calls = modelCalls(at.step);
   const spent = calls === 0 ? '' : ` and ${plural(calls, 'model call')}`;
-  const call = at.step.kind === 'agent' ? `${code(at.step.api, MAX_ID_CHARS)} ${stepLabel(at.step, MAX_PATH_CHARS)}` : code(`${at.step.api} ${at.step.label}`, MAX_PATH_CHARS);
-  return `at step ${at.index + 1} of ${steps.length}: ${call}, after ${formatDuration(at.step.durationMs)}${spent}`;
+  const call = hasAuthoredLabel(at.step) ? `${code(at.step.api, MAX_ID_CHARS)} ${stepLabel(at.step, MAX_PATH_CHARS)}` : code(`${at.step.api} ${at.step.label}`, MAX_PATH_CHARS);
+  // A step of a session the test opened beside its own says whose it is.
+  const on = at.step.actor === undefined ? '' : ` on ${cell(at.step.actor, MAX_ID_CHARS)}`;
+  // The `test.step` around it is the name the author gave this part of the test.
+  const group = at.step.parent === undefined ? undefined : steps.find((step) => step.index === at.step.parent);
+  const within = group === undefined ? '' : ` in ${stepLabel(group, MAX_ID_CHARS)}`;
+  return `at step ${at.index + 1} of ${steps.length}${within}${on}: ${call}, after ${formatDuration(at.step.durationMs)}${spent}`;
 }
 
 /** `**CODE** (phase)`: how the error names itself. */
@@ -261,7 +325,8 @@ function runErrorLine(error: ReportError): string {
  * under it, where the reader looks first; one lead sentence naming the
  * error and the step it happened at; what the error and the agent said,
  * quoted; the facts as a list (expected and observed, whether every attempt
- * failed alike, the last turns, the screen); and the evidence. The file is
+ * failed alike, the last turns, the screen, what the app logged as an
+ * error); and the evidence. The file is
  * named once, in the source link. The steps before the failed one are not
  * retold: the lead says where in the flow it was, and the trace page has
  * the rest. A flaky test's story is its last failed attempt, not the retry that
@@ -270,12 +335,12 @@ function runErrorLine(error: ReportError): string {
 function failureBlock({ result, final }: Entry, manyTargets: boolean, options: MarkdownReportOptions): string {
   const kind = statusBucket(result.status);
   const told = toldAttempt(result, final);
-  const at = failedStepOf(told.steps);
+  const at = failedStepOf(told);
   const error = told.error;
   const name = error === undefined ? `**${cell(result.status, MAX_ID_CHARS)}**` : errorName(error);
   const lead = at === undefined ? name : `${name} ${stepClause(told.steps, at)}`;
   const alike = attemptsLine(result, final);
-  const facts = [...detailLines(error), ...(alike === undefined ? [] : [alike]), ...lastTurnLines(at?.step), ...screenLines(told)];
+  const facts = [...detailLines(error), ...(alike === undefined ? [] : [alike]), ...lastTurnLines(at?.step), ...screenLines(told), ...appErrorLines(told)];
   const where = evidence(evidenceOf(told), options);
   const page = options.traces?.get(result.id);
   const about = [sourceText(failureSource(result, told), options.sourceUrl), ...(manyTargets ? [cell(result.targetId, MAX_ID_CHARS)] : [])];
@@ -357,7 +422,9 @@ function fileGroups(entries: readonly Entry[]): FileGroup[] {
   const groups = new Map<string, Map<string, Entry[]>>();
   for (const entry of entries) {
     const byFile = groups.get(entry.result.targetId) ?? new Map<string, Entry[]>();
-    byFile.set(entry.result.file, [...(byFile.get(entry.result.file) ?? []), entry]);
+    const grouped = byFile.get(entry.result.file);
+    if (grouped) grouped.push(entry);
+    else byFile.set(entry.result.file, [entry]);
     groups.set(entry.result.targetId, byFile);
   }
   const rows = [...groups].flatMap(([target, byFile]) => [...byFile].map(([file, grouped]) => ({ file, target, entries: grouped })));
@@ -379,10 +446,17 @@ function row(cells: readonly string[]): string {
   return `| ${cells.join(' | ')} |`;
 }
 
-/** `⚠️ | title (1 failed attempt first) | 1 step · 4 calls | 3.4s`: one test's row, how it ended noted when it did not simply pass. The file's row above names the target. */
+/** `⚠️ | title (1 failed attempt first) | 1 step · 4 calls | 3.4s`: one test's row, how it ended noted when it did not simply pass or failed as `test.fail` expected. The file's row above names the target. */
 function testRow({ result, final }: Entry, withAgent: boolean): string {
   const skipped = result.status === 'skipped';
-  const note = skipped ? `skipped: ${cell(result.skip?.reason ?? 'skipped')}` : result.status === 'flaky' ? `${plural(final.failedAttempts, 'failed attempt')} first` : '';
+  const expected = result.attempts.at(-1)?.expectedFailure;
+  const note = skipped
+    ? `skipped: ${cell(result.skip?.reason ?? 'skipped')}`
+    : expected?.error !== undefined
+      ? `failed as expected: ${cell(expected.reason)}, ${cell(expected.error.code)}: ${cell(expected.error.message)}`
+      : result.status === 'flaky'
+        ? `${plural(final.failedAttempts, 'failed attempt')} first`
+        : '';
   const name = `${testName(result)}${note === '' ? '' : ` (${note})`}`;
   return row([ICON[statusBucket(result.status)], name, ...(withAgent ? [agentCell(final.final.steps)] : []), skipped ? '' : formatDuration(final.durationMs)]);
 }
@@ -431,12 +505,12 @@ function ranTargets(run: ReportRun, selected: readonly ReportResult[]): readonly
   return targets.length === 0 ? run.targets : targets;
 }
 
-/** `<sub>e2e 0.13.0 · 2m 15s · web · run artifacts</sub>`: one line of small print. */
+/** `<sub>Tested by e2e 0.13.0 · 2m 15s · web · run artifacts</sub>`: one line of small print. */
 function footer(run: ReportRun, targets: readonly ReportTarget[], options: MarkdownReportOptions): string[] {
-  const duration = formatDuration(Date.parse(run.finishedAt) - Date.parse(run.startedAt));
+  const duration = run.durationMs ?? Date.parse(run.finishedAt) - Date.parse(run.startedAt);
   const shown = targets.slice(0, MAX_FOOTER_TARGETS).map((target) => cell(target.id, MAX_ID_CHARS));
   if (targets.length > shown.length) shown.push(`and ${targets.length - shown.length} more`);
-  const parts = [`e2e ${cell(run.runner.version, MAX_ID_CHARS)}`, duration];
+  const parts = [`Tested by ${link('e2e', SITE_URL)} ${cell(run.runner.version, MAX_ID_CHARS)}`, formatDuration(duration)];
   if (targets.length === 1) parts.push(shown[0] ?? '');
   else if (targets.length > 1) parts.push(`${plural(targets.length, 'target')} (${shown.join(', ')})`);
   if (options.artifactsUrl !== undefined) parts.push(link('run artifacts', options.artifactsUrl));
@@ -450,7 +524,15 @@ function exploreHeadline(run: ReportRun, results: readonly ReportResult[], explo
   const warnings = explore.findings.length - issues;
   const counts = [...(issues > 0 ? [plural(issues, 'issue')] : []), ...(warnings > 0 ? [plural(warnings, 'warning')] : [])];
   const summary =
-    counts.length > 0 ? counts.join(', ') : run.status === 'blocked' ? 'explored nothing' : run.status === 'passed' ? 'no findings' : 'did not finish';
+    counts.length > 0
+      ? counts.join(', ')
+      : explore.ended === 'skipped'
+        ? 'nothing to explore'
+        : run.status === 'blocked'
+          ? 'explored nothing'
+          : run.status === 'passed'
+            ? 'no findings'
+            : 'did not finish';
   return `### ${runIcon(run, results)} ${pageName(options)} explore: ${summary}`;
 }
 
@@ -518,12 +600,14 @@ export function renderMarkdownReport(report: Report1Document, options: MarkdownR
   const explore = run.explore;
   const serialGroups = new Map(run.serialGroups.map((group) => [group.id, group]));
   // A result the selection left out (another suite's file, a tag filter) is
-  // report-only: the JSON keeps it, the page never counts or lists it. A
-  // document written before results carried the flag is all selected.
+  // report-only: the JSON keeps it, and the page counts or lists it only
+  // when a test filter left it out, in the headline and the filters section.
+  // A document written before results carried the flag is all selected.
   const selected = run.results.filter((result) => result.selected !== false);
   const entries: Entry[] = selected.map((result) => ({ result, final: outcome(result, serialGroups) }));
   const targets = ranTargets(run, selected);
   const manyTargets = targets.length > 1;
+  const leftOut = leftOutTests(run.results);
 
   const errors = run.errors.slice(0, MAX_RUN_ERRORS).map(runErrorLine);
   if (run.errors.length > errors.length) errors.push(`> and ${run.errors.length - errors.length} more`);
@@ -540,13 +624,19 @@ export function renderMarkdownReport(report: Report1Document, options: MarkdownR
   );
 
   const spend = spendLine(run, entries);
-  const head = [explore === undefined ? headline(run, selected, options) : exploreHeadline(run, selected, explore, options), ...(spend === undefined ? [] : [spend]), ''];
+  const head = [explore === undefined ? headline(run, selected, leftOut, options) : exploreHeadline(run, selected, explore, options), ...(spend === undefined ? [] : [spend]), ''];
   const groups = fileGroups(entries);
   const sections =
     explore === undefined
-      ? [errors, ...failures, flaky, repeatsSection(entries, manyTargets), allTests(groups, selected.length, manyTargets)]
+      ? [errors, ...failures, flaky, repeatsSection(entries, manyTargets), filtersSection(run, manyTargets, leftOut), allTests(groups, selected.length, manyTargets)]
       : [
-          [`**Goal:** ${cell(explore.goal, MAX_GOAL_CHARS)}  `, `**Steps:** ${exploreSteps(explore)}`],
+          [
+            `**Goal:** ${cell(explore.goal, MAX_GOAL_CHARS)}  `,
+            ...(explore.change === undefined
+              ? []
+              : [`**Change:** ${plural(explore.change.files, 'file')} changed since ${code(shortCommit(explore.change.base))}  `]),
+            `**Steps:** ${exploreSteps(explore)}`,
+          ],
           errors,
           ...failures,
           flaky,
@@ -557,22 +647,33 @@ export function renderMarkdownReport(report: Report1Document, options: MarkdownR
   return fit(head, body.length === 0 ? [] : [...body, ''], footer(run, targets, options));
 }
 
+/** Options of the built-in `markdown` reporter. */
+export interface MarkdownReporterOptions {
+  /** Where the page goes, from the project root; `summary.md` in the output directory by default. */
+  readonly outputFile?: string;
+}
+
 /**
  * The built-in `markdown` reporter: the report as one markdown page in
  * `summary.md` beside `report.json`, with evidence listed as paths from the
  * project root, for a reader with the checkout in front of it: a pull
  * request description, a coding agent's handoff, a wiki page. Each failure
  * block links to the trace page the runner wrote for it in the test's
- * directory under `results/`.
+ * directory under `results/`. Writes nothing when the report itself was not
+ * written.
  */
-export const markdownReporter: Reporter = {
-  name: 'markdown',
-  async onRunFinished(run) {
-    if (run.reportPath === undefined) return;
-    const artifactsDir = toPosixPath(path.relative(run.projectRoot, run.artifactsRoot)) || '.';
-    const summary = path.join(path.dirname(run.reportPath), 'summary.md');
-    await writeTextReport(summary, renderMarkdownReport(run.report, { artifactsDir, traces: run.traces }));
-    const rows: ReporterSummary = [{ label: 'Markdown', text: path.relative(run.projectRoot, summary) || summary }];
-    return rows;
-  },
-};
+export function markdown(options: MarkdownReporterOptions = {}): Reporter {
+  return builtin('markdown', {
+    name: 'markdown',
+    reportFiles: (run) =>
+      run.reportPath === undefined
+        ? []
+        : [
+            {
+              path: options.outputFile ?? path.join(run.outputDir, 'summary.md'),
+              content: renderMarkdownReport(run.report, { artifactsDir: posixRelative(run.projectRoot, run.artifactsRoot), traces: run.traces }),
+              label: 'Markdown',
+            },
+          ],
+  });
+}

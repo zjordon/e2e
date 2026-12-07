@@ -1,7 +1,37 @@
 import { test } from '@e2e-dev/web';
 import { expect } from 'e2e';
 
-test.describe('network', { requires: ['browser'], tags: ['network'] }, () => {
+test('observes the first navigation response', { platforms: ['web'], tags: ['network'] }, async ({ browser, screen }) => {
+  const [response] = await Promise.all([
+    browser.waitForResponse('**/network'),
+    browser.goto('/network'),
+  ]);
+  expect(response.url).toMatch(/\/network$/);
+  expect(response.status).toBe(200);
+  expect(response).toBeOK();
+  expect(response.headers['content-type']).toContain('text/html');
+  expect(await response.text()).toContain('<title>Network</title>');
+  await expect(screen.getByRole('heading', 'Network')).toBeVisible();
+});
+
+test('calls the API at a path joined onto app.baseUrl', { tags: ['network'] }, async ({ app }) => {
+  const response = await fetch(`${app.baseUrl}/api/users`);
+  expect(response.status).toBe(200);
+  expect(await response.json()).toHaveLength(3);
+});
+
+test('calls the API through the request fixture', { tags: ['network'] }, async ({ request }) => {
+  const response = await request.get('/api/users');
+  expect(response.status).toBe(200);
+  expect(response).toBeOK();
+  expect(response.headers['content-type']).toBe('application/json');
+  expect(await response.json()).toEqual([{ name: 'Ada' }, { name: 'Grace' }, { name: 'Margaret' }]);
+  const missing = await request.get('/api/missing');
+  expect(missing.status).toBe(404);
+  expect(missing).not.toBeOK();
+});
+
+test.describe('network', { platforms: ['web'], tags: ['network'] }, () => {
   test.beforeEach(async ({ app }) => {
     await app.open('/network');
   });
@@ -19,25 +49,6 @@ test.describe('network', { requires: ['browser'], tags: ['network'] }, () => {
     ]);
     await expect(screen.getByRole('status', 'Network state')).toHaveText('loaded 3');
     await expect(screen.getByText('Grace')).toBeVisible();
-  });
-
-  test('stubs the API with route fulfillment', async ({ screen, browser }) => {
-    await browser.route('**/api/users', (route) =>
-      route.fulfill({ json: [{ name: 'Stubbed' }] }),
-    );
-    await screen.getByRole('button', 'Load users').tap();
-    await expect(screen.getByRole('status', 'Network state')).toHaveText('loaded 1');
-    await expect(screen.getByText('Stubbed')).toBeVisible();
-
-    await browser.unroute('**/api/users');
-    await screen.getByRole('button', 'Load users').tap();
-    await expect(screen.getByRole('status', 'Network state')).toHaveText('loaded 3');
-  });
-
-  test('surfaces aborted requests as failures', async ({ screen, browser }) => {
-    await browser.route('**/api/users', (route) => route.abort());
-    await screen.getByRole('button', 'Load users').tap();
-    await expect(screen.getByRole('status', 'Network state')).toHaveText('failed');
   });
 
   test('evaluate inspects live page state', async ({ screen, browser }) => {

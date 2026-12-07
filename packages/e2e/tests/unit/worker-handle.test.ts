@@ -8,8 +8,31 @@ import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { afterAll, describe, expect, it } from 'vitest';
+import { afterAll, describe, expect, it, vi } from 'vitest';
+import { resolveConfig } from '../../src/config/resolve-run.ts';
+import { defineEngine, type EngineCleanupContext, type EngineHandle } from '@e2e-dev/core/lib/engine/index';
+import { SessionStore } from '@e2e-dev/core/lib/run/sessions';
+import { TargetWorker } from '../../src/run/worker/session.ts';
 import { childProcessSpawner } from '../../src/run/worker/handle.ts';
+import { NO_SERVICES } from '../../src/run/services.ts';
+
+/** A promise the test releases after observing a lifecycle event. */
+function deferred<T = void>(): { promise: Promise<T>; resolve: (value: T | PromiseLike<T>) => void } {
+  let resolve!: (value: T | PromiseLike<T>) => void;
+  const promise = new Promise<T>((done) => { resolve = done; });
+  return { promise, resolve };
+}
+
+/**
+ * Runs `init` on the target's protocol client, as a worker's first session
+ * would: `dispose` reaches an engine only over a connection `init` opened.
+ */
+async function initialized(engine: EngineHandle): Promise<void> {
+  await engine.init!({
+    runId: 'run', targetName: 'fake', projectRoot: PACKAGE_ROOT, app: {}, env: {}, headed: false, workerSlot: 0,
+    signal: new AbortController().signal, log: () => {},
+  });
+}
 
 /** The worker runs from the package like the runner's own do. */
 const PACKAGE_ROOT = path.resolve(fileURLToPath(import.meta.url), '..', '..', '..');
@@ -59,6 +82,9 @@ describe('ChildProcessRunner', () => {
         sessionKeyBase64: '',
         debug: false,
         aiTrace: false,
+        holdSteps: false,
+        services: NO_SERVICES.wire,
+        callService: NO_SERVICES.call,
         envFor: () => ({ ...process.env, NODE_OPTIONS: `--import ${pathToFileURL(preload).href}` }),
       });
       let exit: string | undefined;
@@ -87,5 +113,86 @@ describe('ChildProcessRunner', () => {
       process.off('uncaughtException', onUncaught);
     }
     expect(uncaught).toEqual([]);
+  });
+});
+
+describe('TargetWorker disposal', () => {
+  it.each(['terminate', 'shutdown'] as const)('revokes pending retirement on %s and disposes once', async (escalation) => {
+    const ready = deferred<void>();
+    const disposing = deferred<void>();
+    const finishDisposal = deferred<void>();
+    const finished = deferred<void>();
+    const events: string[] = [];
+    const engine = defineEngine({
+      platform: 'ios',
+      name: 'cleanup', version: '1.0.0', spiVersion: 1,
+      async dispose(context: EngineCleanupContext & { readonly reuseSignal?: AbortSignal }) {
+        events.push(context.reuseSignal !== undefined && !context.reuseSignal.aborted ? 'dispose-reusable' : 'dispose-final');
+        context.reuseSignal?.addEventListener('abort', () => events.push('close'), { once: true });
+        disposing.resolve();
+        await finishDisposal.promise;
+        events.push('disposed');
+      },
+    });
+    const config = resolveConfig({ targets: [{ name: 'fake', engine }], cache: 'off' }, { projectRoot: PACKAGE_ROOT, env: {} });
+    await initialized(config.targets[0]!.engine!);
+    const worker = new TargetWorker({
+      emit: (message) => {
+        if (message.type === 'ready') ready.resolve();
+        else if (message.type === 'shutdown-done') events.push('shutdown-done');
+      },
+      fatal: (cause) => { throw cause; },
+      finished: () => { events.push('finished'); finished.resolve(); },
+    }, async () => ({
+      config, target: config.targets[0]!, sessionStore: SessionStore.create('run', tmpdir()),
+      runId: 'run', artifactsRoot: tmpdir(), rerunDir: undefined, headed: false,
+      workerSlot: 0, env: {}, isolated: true, holdSteps: false, services: {}, resolvePairs: async () => ({ pairs: [], missing: [] }),
+    }));
+    worker.start();
+    await ready.promise;
+    const retirement = { type: 'shutdown', preserveResources: true } as const;
+    worker.handle(retirement);
+    await disposing.promise;
+    try {
+      expect(events).toEqual(['dispose-reusable']);
+      worker.handle({ type: escalation });
+      await vi.waitFor(() => expect(events).toEqual(['dispose-reusable', 'close']));
+      worker.handle({ type: 'terminate' });
+    } finally {
+      finishDisposal.resolve();
+      await finished.promise;
+    }
+    expect(events).toEqual(['dispose-reusable', 'close', 'disposed', 'shutdown-done', 'finished']);
+  });
+
+  it.each([
+    { messages: [{ type: 'shutdown' }] as const },
+    { messages: [{ type: 'shutdown', preserveResources: true }, { type: 'shutdown' }] as const },
+  ])('defaults to final cleanup and revokes before queued disposal starts %#', async ({ messages }) => {
+    const ready = deferred<void>();
+    const finished = deferred<void>();
+    const events: string[] = [];
+    const engine = defineEngine({
+      platform: 'ios',
+      name: 'cleanup', version: '1.0.0', spiVersion: 1,
+      async dispose(context: EngineCleanupContext & { readonly reuseSignal?: AbortSignal }) {
+        events.push(context.reuseSignal !== undefined && !context.reuseSignal.aborted ? 'reusable' : 'final');
+      },
+    });
+    const config = resolveConfig({ targets: [{ name: 'fake', engine }], cache: 'off' }, { projectRoot: PACKAGE_ROOT, env: {} });
+    await initialized(config.targets[0]!.engine!);
+    const worker = new TargetWorker({
+      emit: (message) => { if (message.type === 'ready') ready.resolve(); },
+      fatal: (cause) => { throw cause; }, finished: () => finished.resolve(),
+    }, async () => ({
+      config, target: config.targets[0]!, sessionStore: SessionStore.create('run', tmpdir()),
+      runId: 'run', artifactsRoot: tmpdir(), rerunDir: undefined, headed: false,
+      workerSlot: 0, env: {}, isolated: true, holdSteps: false, services: {}, resolvePairs: async () => ({ pairs: [], missing: [] }),
+    }));
+    worker.start();
+    await ready.promise;
+    for (const message of messages) worker.handle(message);
+    await finished.promise;
+    expect(events).toEqual(['final']);
   });
 });

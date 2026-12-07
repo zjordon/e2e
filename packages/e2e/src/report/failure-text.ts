@@ -9,12 +9,14 @@
  */
 
 import path from 'node:path';
-import { isLoopbackHost } from '../internal/urls.ts';
-import type { AppLogSource } from '../engine/index.ts';
-import type { AppLogRecord, StepCacheInfo, StepCacheRecord, StepEvent, StepTurn } from '../run/steps.ts';
+import { modelLabel } from '@e2e-dev/core/lib/config/agent';
+import { collapseText } from '@e2e-dev/core/lib/internal/text';
+import { isLoopbackHost } from '@e2e-dev/core/lib/internal/urls';
+import type { AppLogSource } from '@e2e-dev/core/lib/engine/index';
+import type { AppLogRecord, StepCacheInfo, StepCacheRecord, StepEvent, StepTurn } from '@e2e-dev/core/lib/run/steps';
 import type { Report1Document, ReportError, ReportResult, ReportSource, ReportStep } from './build.ts';
 import { cell, code, formatDuration, link, MAX_CELL_CHARS, MAX_ID_CHARS, MAX_LABEL_CHARS, MAX_PATH_CHARS, MAX_TITLE_CHARS, plural } from './markdown-text.ts';
-import { repeatSuffix } from './format.ts';
+import { ellipsize, repeatSuffix, STATUS_WORD, withActor } from './format.ts';
 import type { AttemptView, Outcome } from './outcome.ts';
 
 type ReportArtifact = ReportResult['attempts'][number]['artifacts'][number];
@@ -29,6 +31,8 @@ const MAX_SCREEN_CHARS = 24_000;
 const MAX_SUMMARY_CANDIDATES = 3;
 
 export interface TracePageOptions {
+  /** The page is the whole record of a hosted session: there is no `report.json` to point at. */
+  readonly standalone?: true | undefined;
   /** A link to a source line, when the commit is known. */
   readonly sourceUrl?: ((file: string, line: number) => string) | undefined;
   /** Where the run's artifacts can be fetched; evidence links there. */
@@ -74,13 +78,29 @@ export function detailLines(error: ReportError | undefined): string[] {
 }
 
 /**
- * A step's label as the reader should see it: an agent step's is a sentence
- * the author wrote, quoted; any other step's is the locator or value it was
- * called with, which reads as code.
+ * A step's label as the reader should see it: an agent step's and a
+ * `test.step`'s is a sentence the author wrote, quoted; any other step's is
+ * the locator or value it was called with, which reads as code.
  */
 export function stepLabel(step: ReportStep, max = MAX_LABEL_CHARS): string {
   if (step.label === '') return '';
-  return step.kind === 'agent' ? `"${cell(step.label, max)}"` : code(step.label, max);
+  return hasAuthoredLabel(step) ? `"${cell(step.label, max)}"` : code(step.label, max);
+}
+
+/** Whether the step's label is a sentence the author wrote, not the arguments of a call. */
+export function hasAuthoredLabel(step: Pick<ReportStep, 'kind'>): boolean {
+  return step.kind === 'agent' || step.kind === 'step';
+}
+
+/**
+ * The mark a line of a numbered step list opens with: one `↳` per
+ * `test.step` the step ran inside, and nothing outside any. The numbers stay
+ * flat. A step follows the one it ran in, so one pass counts them.
+ */
+export function nestingMarks(steps: readonly { readonly index: number; readonly parent?: number | undefined }[]): (step: { readonly index: number }) => string {
+  const depths = new Map<number, number>();
+  for (const step of steps) depths.set(step.index, step.parent === undefined ? 0 : (depths.get(step.parent) ?? 0) + 1);
+  return (step) => '↳ '.repeat(depths.get(step.index) ?? 0);
 }
 
 /**
@@ -97,27 +117,38 @@ function screenUrl(url: string): string {
 }
 
 /**
- * The attempt whose story a block tells: a flaky test's last failure; for a
- * failed or timed-out test, the last attempt that reached that verdict, so a
- * retry the run interrupted (or a serial member that retry never reached)
- * tells nothing; otherwise the final one.
+ * The attempt whose story a block tells: a flaky test's last failure;
+ * otherwise the outcome's verdict attempt, so a retry the run interrupted (or
+ * a serial member that retry never reached) tells nothing.
  */
 export function toldAttempt(result: ReportResult, final: Outcome): AttemptView {
   if (result.status === 'flaky') return final.lastFailed ?? final.final;
-  if (result.status === 'failed' || result.status === 'timed-out') {
-    return final.attempts.findLast((attempt) => attempt.status === 'failed' || attempt.status === 'timed-out') ?? final.final;
-  }
-  return final.final;
+  return final.verdict;
 }
 
 /** A step that did not pass. */
 export type FailedStep = ReportStep & { readonly status: Exclude<ReportStep['status'], 'passed'> };
 
-/** The step a failure happened at: the first that did not pass, with its position. */
-export function failedStepOf(steps: readonly ReportStep[]): { index: number; step: FailedStep } | undefined {
-  const index = steps.findIndex((step) => step.status !== 'passed');
-  const step = steps[index];
-  return step === undefined || step.status === 'passed' ? undefined : { index, step: step as FailedStep };
+/**
+ * The step whose error ended the attempt, with its position: the step in the
+ * error's phase whose own error carries its code and line, else the last with
+ * its code, since a caught failure comes earlier, else the step a timeout or
+ * interrupt cut.
+ */
+export function failedStepOf(attempt: { readonly steps: readonly ReportStep[]; readonly error?: ReportError | undefined }): { index: number; step: FailedStep } | undefined {
+  const error = attempt.error;
+  if (error === undefined) return undefined;
+  const phase = error.phase;
+  const candidates = attempt.steps.flatMap((step, index) =>
+    step.status !== 'passed' && (phase === undefined || (step.phase ?? 'body') === phase) ? [{ index, step: step as FailedStep }] : [],
+  );
+  const alike = candidates.filter(({ step }) => step.error?.code === error.code);
+  const line = error.source;
+  if (line !== undefined && alike.length > 0) {
+    // The step's own error, not its source: that is the call site, a line below the `await` of a split call.
+    return alike.findLast(({ step }) => step.error?.source?.file === line.file && step.error.source.line === line.line);
+  }
+  return alike.at(-1) ?? candidates.findLast(({ step }) => step.status === 'cancelled');
 }
 
 /**
@@ -133,7 +164,7 @@ export function attemptsLine(result: ReportResult, final: Outcome): string | und
     .filter((attempt) => attempt.status !== 'passed' && attempt.status !== 'skipped' && attempt.status !== 'interrupted' && (attempt.error !== undefined || attempt.steps.length > 0))
     .map((attempt) => ({
       code: cell(attempt.error?.code ?? attempt.status, 128),
-      step: failedStepOf(attempt.steps)?.index,
+      step: failedStepOf(attempt)?.index,
     }));
   const [first] = failed;
   if (first === undefined || final.attempts.length < 2 || failed.length < 2) return undefined;
@@ -164,7 +195,7 @@ export function attemptsLine(result: ReportResult, final: Outcome): string | und
 export function failureSource(result: ReportResult, told: AttemptView): ReportSource {
   const fromError = told.error?.source;
   if (fromError !== undefined) return fromError;
-  const step = failedStepOf(told.steps)?.step;
+  const step = failedStepOf(told)?.step;
   if (step !== undefined && step.source.file !== 'unknown') return step.source;
   return result.source;
 }
@@ -203,6 +234,43 @@ export function screenLines(told: AttemptView): string[] {
     lines.push(`Closest to the locator: ${shown.join(', ')}`);
   }
   return lines;
+}
+
+/** App errors a failure block quotes; the trace page lists every one. */
+const MAX_SUMMARY_APP_ERRORS = 3;
+
+/** The errors the app logged during an attempt, as a failure block quotes them. */
+export interface AppErrors {
+  /** How many it logged. */
+  readonly count: number;
+  /** The first few, oldest first: where each came from (`console error`) and its text, loopback origins dropped. */
+  readonly shown: readonly { readonly label: string; readonly text: string }[];
+  /** `2 more app errors logged`, when the block leaves some out. */
+  readonly more: string | undefined;
+}
+
+/**
+ * The errors a failure block quotes: the first few, oldest first, since a
+ * later error is often fallout of an earlier one. Each is redacted and
+ * clipped already, as the trace page shows it.
+ */
+export function appErrorsOf(appLog: readonly AppLogRecord[]): AppErrors {
+  const errors = appLog.filter((entry) => entry.level === 'error').toSorted((a, b) => Date.parse(a.at) - Date.parse(b.at));
+  const shown = errors.slice(0, MAX_SUMMARY_APP_ERRORS).map((entry) => ({ label: `${APP_SOURCE_TEXT[entry.source]} error`, text: shortenLoopback(entry.text) }));
+  const left = errors.length - shown.length;
+  return { count: errors.length, shown, more: left === 0 ? undefined : `${plural(left, 'more app error')} logged` };
+}
+
+/** `App console error: \`...\``, one line per error the run page quotes, then how many it left out. */
+export function appErrorLines(told: AttemptView): string[] {
+  const { shown, more } = appErrorsOf(told.appLog);
+  return [...shown.map(({ label, text }) => `App ${label}: ${code(text, MAX_DETAIL_CHARS)}`), ...(more === undefined ? [] : [more])];
+}
+
+/** The failure screenshot artifact of the told attempt, if one was recorded. */
+export function failureScreenshot(told: AttemptView): ReportArtifact | undefined {
+  const id = told.failure?.screenshot;
+  return id === undefined ? undefined : told.artifacts.find((artifact) => artifact.id === id);
 }
 
 /** Artifacts of the told attempt by id, the failure's own first, one per kind. */
@@ -247,7 +315,7 @@ const CACHE_REASON_TEXT: Readonly<Record<NonNullable<StepCacheInfo['reason']>, s
   'wrong-context': 'the recording started on another screen',
   gap: 'the recording reached an action it cannot replay',
   'target-not-found': 'a recorded target is not on the screen',
-  'target-ambiguous': 'a recorded target matches several nodes',
+  'target-ambiguous': 'a recorded target cannot be told from its look-alikes',
   'viewport-changed': 'the viewport changed size',
   'action-failed': 'a recorded action failed',
   'action-uncertain': 'a recorded action may or may not have landed',
@@ -297,10 +365,11 @@ function importantThenLatest(items: readonly PageItem[], max: number): { readonl
   return { shown, left: ordered.length - shown.length };
 }
 
-/** One app log line as a page shows it: `✗ network error: \`GET /api 500\``. */
-function appLogLine(entry: AppLogRecord): string {
+/** One app log line with a source and level, in Markdown or plain text. */
+function appLogLine(entry: AppLogRecord, format: 'markdown' | 'text' = 'markdown'): string {
   const glyph = entry.level === 'error' ? '✗' : entry.level === 'warning' ? '⚠' : 'ℹ';
-  const text = code(shortenLoopback(entry.text), MAX_DETAIL_CHARS);
+  const detail = shortenLoopback(entry.text);
+  const text = format === 'markdown' ? code(detail, MAX_DETAIL_CHARS) : ellipsize(collapseText(detail), MAX_DETAIL_CHARS);
   const source = APP_SOURCE_TEXT[entry.source];
   return entry.level === 'info' ? `${glyph} ${source}: ${text}` : `${glyph} ${source} ${entry.level}: ${text}`;
 }
@@ -337,13 +406,24 @@ const MAX_APP_LOG_LINES = 50;
  * counts what was left out.
  */
 function appLogLines(steps: readonly ReportStep[], appLog: readonly AppLogRecord[]): string[] {
-  const numbers = new Map(steps.map((step, position) => [step.index, position + 1]));
-  const items = appLog.map((entry) => {
-    const number = entry.step === undefined ? undefined : numbers.get(entry.step);
-    return { at: entry.at, important: entry.level !== 'info', line: `${number === undefined ? 'before step 1' : `step ${number}`} · ${appLogLine(entry)}` };
-  });
+  const items = numberedAppLogLines(steps, appLog);
   const { shown, left } = importantThenLatest(items, MAX_APP_LOG_LINES);
   return [...(left === 0 ? [] : [`${left} ${left === 1 ? 'line' : 'lines'} left out`]), ...shown.map((item) => item.line)];
+}
+
+/** Formats app log lines with the position of their step in the attempt's step list. */
+export function numberedAppLogLines(
+  steps: readonly Pick<ReportStep, 'index'>[],
+  appLog: readonly AppLogRecord[],
+  format: 'markdown' | 'text' = 'markdown',
+): PageItem[] {
+  const numbers = new Map(steps.map((step, position) => [step.index, position + 1]));
+
+  return appLog.map((entry) => {
+    const number = entry.step === undefined ? undefined : numbers.get(entry.step);
+    const prefix = number === undefined ? 'before step 1' : `step ${number}`;
+    return { at: entry.at, important: entry.level !== 'info', line: `${prefix} · ${appLogLine(entry, format)}` };
+  });
 }
 
 function cacheLine(cache: StepCacheRecord, cacheDir: string | undefined): string {
@@ -352,9 +432,12 @@ function cacheLine(cache: StepCacheRecord, cacheDir: string | undefined): string
       ? `replayed all ${plural(cache.totalActions, 'recorded action')}, no model call`
       : cache.mode === 'agent-concluded'
         ? `replayed ${cache.replayedActions} of ${plural(cache.totalActions, 'recorded action')}, then the agent took over: ${CACHE_REASON_TEXT[cache.reason ?? 'action-failed']}`
-        : `no replay: ${CACHE_REASON_TEXT[cache.reason ?? 'no-entry']}`;
+        : cache.replayedActions > 0
+          ? `replayed ${cache.replayedActions} of ${plural(cache.totalActions, 'recorded action')}, then stopped with no hand-off to the agent: ${CACHE_REASON_TEXT[cache.reason ?? 'action-failed']}`
+          : `no replay: ${CACHE_REASON_TEXT[cache.reason ?? 'no-entry']}`;
   const parts = [
     `cache: ${how}`,
+    ...(cache.recordedBy === undefined ? [] : [`recorded with ${code(modelLabel({ provider: cache.recordedBy.provider, id: cache.recordedBy.model }), MAX_DETAIL_CHARS)}`]),
     ...(cache.detail === undefined ? [] : [cell(cache.detail, MAX_DETAIL_CHARS)]),
     ...(cache.write === undefined ? [] : [CACHE_WRITE_TEXT[cache.write]]),
     ...(cache.notRecorded === 'param-collision' ? ['nothing recorded: a unique() value collides with another param'] : []),
@@ -405,31 +488,49 @@ function shortenLoopback(text: string): string {
   return text.replaceAll(/https?:\/\/(?:127\.0\.0\.1|localhost|\[::1\])(?::\d+)?(?=\/)/g, '');
 }
 
+/** A video artifact with the span it covers; a recording a step stopped (`app.stopRecording`) ends with that step. */
+interface TimedVideo {
+  readonly artifact: ReportArtifact;
+  readonly startsAt: number;
+  readonly endsAt: number;
+}
+
+/** The attempt's videos in the order they began, each with the span it covers. */
+function timedVideos(told: AttemptView): TimedVideo[] {
+  const ends = new Map(told.steps.map((step) => [step.id, Date.parse(step.startedAt) + step.durationMs]));
+  return told.artifacts
+    .filter((artifact) => artifact.kind === 'video' && artifact.startedAt !== undefined)
+    .map((artifact) => ({
+      artifact,
+      startsAt: Date.parse(artifact.startedAt!),
+      endsAt: artifact.producer.kind === 'step' ? (ends.get(artifact.producer.stepId) ?? Infinity) : Infinity,
+    }))
+    .toSorted((a, b) => a.startsAt - b.startsAt);
+}
+
 /**
  * `, video 0:12`: where the step starts in the recording that was running
  * then, the last segment that began before it. An attempt cut into several
  * segments (a restart opens a new page) names the segment too:
- * `, video-part2 0:03`. Nothing without a recording.
+ * `, video-part2 0:03`. A step before the attempt's video began is at 0:00;
+ * one outside every recording a step stopped gets nothing.
  */
-function videoOffset(step: ReportStep, videos: readonly ReportArtifact[]): string {
+function videoOffset(step: ReportStep, all: readonly TimedVideo[]): string {
+  // A step is in the recording of the session it ran on, never in one of a session beside it.
+  const videos = all.filter((candidate) => candidate.artifact.actor === step.actor);
   const at = Date.parse(step.startedAt);
-  const video = videos.findLast((candidate) => Date.parse(candidate.startedAt!) <= at) ?? videos[0];
-  if (video === undefined) return '';
-  const seconds = Math.max(0, Math.floor((at - Date.parse(video.startedAt!)) / 1000));
-  const name = videos.length > 1 && video.path !== undefined ? (video.path.split('/').at(-1) ?? 'video').replace(/\.[^.]+$/u, '') : 'video';
+  const timed =
+    videos.findLast((candidate) => candidate.startsAt <= at && at < candidate.endsAt) ??
+    videos.find((candidate) => candidate.endsAt === Infinity && at < candidate.startsAt);
+  if (timed === undefined) return '';
+  const video = timed.artifact;
+  const seconds = Math.max(0, Math.floor((at - timed.startsAt) / 1000));
+  // A session's recording goes by the session's name; the test's own parts by their file's.
+  const name = video.actor ?? (all.length > 1 && video.path !== undefined ? (video.path.split('/').at(-1) ?? 'video').replace(/\.[^.]+$/u, '') : 'video');
   return `, ${name} ${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, '0')}`;
 }
 
 // --- the page ---
-
-const STATUS_WORD: Record<ReportResult['status'], string> = {
-  passed: 'passed',
-  flaky: 'flaky',
-  failed: 'failed',
-  'timed-out': 'timed out',
-  interrupted: 'interrupted',
-  skipped: 'skipped',
-};
 
 const STEP_GLYPH: Record<ReportStep['status'], string> = { passed: '✓', failed: '✗', blocked: '✗', 'timed-out': '✗', cancelled: '–' };
 
@@ -450,6 +551,17 @@ function pageHref(reportPath: string, options: TracePageOptions): string | undef
   return options.pageDir === undefined ? undefined : path.posix.relative(options.pageDir, reportPath);
 }
 
+/** One error's block on a trace page: its code and phase, its message, and the facts the message does not spell out. */
+function errorLines(error: ReportError): string[] {
+  const phase = error.phase === undefined || error.phase === 'body' ? '' : ` in ${cell(error.phase, MAX_ID_CHARS)}`;
+  const lines = [`**${cell(error.code, 128)}**${phase}`, '', '```text', error.message.replaceAll('```', "'''"), '```', ''];
+  // An assertion's message already spells out expected and observed; the facts line would repeat the block above it.
+  const { expected, observed } = error.details ?? {};
+  const spelled = expected !== undefined && observed !== undefined && error.message.includes(expected) && error.message.includes(observed);
+  if (!spelled) for (const line of detailLines(error)) lines.push(`${line}  `);
+  return lines;
+}
+
 /** Renders one traced result as its own markdown page: a failed or flaky one tells its failure, a passing one its steps. */
 export function renderTracePage(report: Report1Document, result: ReportResult, final: Outcome, options: TracePageOptions = {}): string {
   const run = report.run;
@@ -468,15 +580,12 @@ export function renderTracePage(report: Report1Document, result: ReportResult, f
   const ranOn = Object.entries(told.environment ?? {});
   if (ranOn.length > 0) lines.push(`Ran on: ${ranOn.map(([name, value]) => `${cell(name, MAX_ID_CHARS)} ${code(value, MAX_CELL_CHARS)}`).join(' · ')}`, '');
 
-  const error = told.error;
-  if (error !== undefined) {
-    const phase = error.phase === undefined || error.phase === 'body' ? '' : ` in ${cell(error.phase, MAX_ID_CHARS)}`;
-    lines.push(`**${cell(error.code, 128)}**${phase}`, '', '```text', error.message.replaceAll('```', "'''"), '```', '');
-    // An assertion's message already spells out expected and observed; the facts line would repeat the block above it.
-    const { expected, observed } = error.details ?? {};
-    const spelled = expected !== undefined && observed !== undefined && error.message.includes(expected) && error.message.includes(observed);
-    if (!spelled) for (const line of detailLines(error)) lines.push(`${line}  `);
-  } else if (result.status !== 'passed') {
+  // A test that failed as `test.fail` expected tells that failure, also below an earlier attempt's.
+  const mark = result.attempts.at(-1)?.expectedFailure;
+  if (mark !== undefined) lines.push(`Expected to fail: ${cell(mark.reason)}`, '');
+  const errors = [told.error, mark?.error].filter((error): error is ReportError => error !== undefined);
+  for (const error of errors) lines.push(...errorLines(error));
+  if (errors.length === 0 && result.status !== 'passed') {
     lines.push(`_${STATUS_WORD[result.status]}: no error was recorded._`);
   }
   if (result.status !== 'passed') lines.push(`Look at: ${sourceText(failureSource(result, told), options.sourceUrl)}  `);
@@ -486,12 +595,11 @@ export function renderTracePage(report: Report1Document, result: ReportResult, f
   if (result.status === 'flaky') lines.push(`Passed after ${plural(final.failedAttempts, 'failed attempt')}; this page tells the last failure.  `);
   if (lines.at(-1) !== '') lines.push('');
 
-  const at = failedStepOf(told.steps);
+  const at = failedStepOf(told);
   if (told.steps.length > 0) {
-    const videos = told.artifacts
-      .filter((artifact) => artifact.kind === 'video' && artifact.startedAt !== undefined)
-      .toSorted((a, b) => Date.parse(a.startedAt!) - Date.parse(b.startedAt!));
+    const videos = timedVideos(told);
     lines.push('## Steps', '');
+    const nesting = nestingMarks(told.steps);
     told.steps.forEach((step, index) => {
       const own = step.source.file === 'unknown' ? '' : ` — ${code(`${step.source.file}:${step.source.line}`, MAX_PATH_CHARS)}`;
       const calls = step.metrics === undefined || step.metrics.modelCalls === 0 ? '' : `, ${plural(step.metrics.modelCalls, 'model call')}`;
@@ -499,7 +607,8 @@ export function renderTracePage(report: Report1Document, result: ReportResult, f
       const offset = videoOffset(step, videos);
       const hook = step.phase === undefined ? '' : ` in ${step.phase}`;
       const label = stepLabel(step, MAX_CELL_CHARS);
-      lines.push(`${index + 1}. ${STEP_GLYPH[step.status]} ${code(step.api, MAX_ID_CHARS)}${label === '' ? '' : ` ${label}`} (${formatDuration(step.durationMs)}${calls}${offset}${hook})${failed}${own}`);
+      const call = withActor(step.actor === undefined ? undefined : cell(step.actor, MAX_ID_CHARS), code(step.api, MAX_ID_CHARS));
+      lines.push(`${index + 1}. ${STEP_GLYPH[step.status]} ${nesting(step)}${call}${label === '' ? '' : ` ${label}`} (${formatDuration(step.durationMs)}${calls}${offset}${hook})${failed}${own}`);
       if (step.status !== 'passed' && step.explanation !== undefined && step.explanation.trim() !== '') {
         lines.push(`   > ${cell(step.explanation, MAX_DETAIL_CHARS)}`);
       }
@@ -533,7 +642,8 @@ export function renderTracePage(report: Report1Document, result: ReportResult, f
 
   const failure = told.failure;
   if (failure !== undefined) {
-    lines.push('## Screen at failure', '');
+    // A failure on a session beside the test's own is shown with the test's own screen, which is the one the runner can read.
+    lines.push(at?.step.actor === undefined ? '## Screen at failure' : `## Screen of the test's own session at failure`, '');
     const screen = failure.screen === undefined ? undefined : told.artifacts.find((artifact) => artifact.id === failure.screen);
     const listing = screen?.path === undefined ? undefined : options.readArtifact?.(screen.path);
     const where = [
@@ -542,7 +652,7 @@ export function renderTracePage(report: Report1Document, result: ReportResult, f
       ...(failure.nodes === undefined ? [] : [plural(failure.nodes, 'node')]),
     ];
     if (where.length > 0) lines.push(`${where.join(' · ')}  `);
-    const shot = failure.screenshot === undefined ? undefined : told.artifacts.find((artifact) => artifact.id === failure.screenshot);
+    const shot = failureScreenshot(told);
     const shotHref = shot?.path === undefined ? undefined : pageHref(shot.path, options);
     if (shotHref !== undefined) lines.push('', `!${link('screenshot at failure', shotHref)}`, '');
     if (failure.candidates !== undefined && failure.candidates.length > 0) {
@@ -575,6 +685,17 @@ export function renderTracePage(report: Report1Document, result: ReportResult, f
     lines.push('');
   }
 
-  lines.push(`<sub>e2e ${cell(run.runner.version, MAX_ID_CHARS)} · run ${code(run.id, MAX_ID_CHARS)} · the whole run is in \`report.json\`</sub>`);
+  const setupAttempts = result.kind === 'setup' ? result.attempts.filter((attempt) => attempt.shard !== undefined) : [];
+  if (setupAttempts.length > 1) {
+    lines.push('## Shard executions', '');
+    for (const attempt of setupAttempts) {
+      lines.push(`- Shard ${attempt.shard}, attempt ${attempt.index + 1} · ${STATUS_WORD[attempt.status]}`);
+      for (const artifact of attempt.artifacts) lines.push(`  - ${artifactPath(artifact, options)}`);
+    }
+    lines.push('');
+  }
+
+  const footer = `e2e ${cell(run.runner.version, MAX_ID_CHARS)} · run ${code(run.id, MAX_ID_CHARS)}`;
+  lines.push(`<sub>${options.standalone === true ? footer : `${footer} · the whole run is in \`report.json\``}</sub>`);
   return `${lines.join('\n')}\n`;
 }

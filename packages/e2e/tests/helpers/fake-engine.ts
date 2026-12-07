@@ -11,6 +11,7 @@ import { mkdirSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import type {
   EngineAttemptContext,
+  EngineDisposeContext,
   EngineHandle,
   EngineInitInfo,
   EngineObserveOptions,
@@ -26,9 +27,18 @@ import type {
   Secret,
   SemanticNode,
   ViewportPoint,
-} from '../../src/engine/index.ts';
+} from '@e2e-dev/core/lib/engine/index';
 import { defineEngine, ENGINE_SPI_VERSION, LOCATOR_ACTION_KINDS } from './engine-runtime.ts';
 import { createScene, type Scene, type ScriptedNode, type Stage } from './scripted-scene.ts';
+
+/**
+ * An engine that declares `platform` and nothing else: the engine a target
+ * needs in a test that never opens an attempt on it, such as one of config
+ * resolution or test selection.
+ */
+export function stubEngine<Platform extends string>(platform: Platform, name = 'stub'): EngineHandle<{}, Platform> {
+  return defineEngine({ name, version: '1.0.0', spiVersion: ENGINE_SPI_VERSION, platform });
+}
 
 /** The EBML magic every WebM file starts with, followed by nothing worth decoding. */
 const FAKE_WEBM = Buffer.from([0x1a, 0x45, 0xdf, 0xa3, 0x00, 0x00, 0x00, 0x00]);
@@ -72,7 +82,7 @@ export interface RecordedKey {
 export interface RecordedSessionCall {
   readonly kind: 'session';
   readonly attemptId: string;
-  readonly method: 'open' | 'back' | 'restart' | 'reset';
+  readonly method: 'open' | 'openLink' | 'back' | 'restart' | 'reset';
   readonly url?: string;
 }
 
@@ -80,6 +90,8 @@ export interface RecordedSessionCall {
 export type RecordedCall = RecordedPerform | RecordedPointerAction | RecordedKey | RecordedSessionCall;
 
 export interface FakeEngineBehavior {
+  /** The worker cap `prepare` reports to the run; without it the engine has no `prepare`. */
+  preparedWorkers?: number;
   /** Throw to fail worker boot. Called before any attempt. */
   onInit?(info: EngineInitInfo): void | Promise<void>;
   /** Throw or hang to fail attempt launches. */
@@ -89,7 +101,7 @@ export interface FakeEngineBehavior {
   /** Declares `settleAttempt`, called with the current attempt index; throw to hand the attempt a late failure. */
   onSettleAttempt?(attemptIndex: number): void | Promise<void>;
   /** Throw to fail worker-end disposal. */
-  onDispose?(): void | Promise<void>;
+  onDispose?(context: EngineDisposeContext): void | Promise<void>;
   /** Throw to fail navigation (app.open); backs `session.open`. */
   onNavigate?(url: string, attemptIndex: number): void | Promise<void>;
   /** Overrides locate; default resolves one stable node, or the scene. */
@@ -109,11 +121,15 @@ export interface FakeEngineBehavior {
   observe?(operation: OperationContext, attemptIndex: number): void | Promise<void>;
   /** Overrides the observed tree; default is one Submit button. A scene replaces it. */
   tree?: SemanticNode;
-  /** Pixels an observation that asks for them returns, with the regions masked in them; none when it returns undefined. */
+  /**
+   * Pixels an observation that asks for them returns, with the regions masked
+   * in them; none when it returns undefined or neither field. A count without
+   * pixels is a screenshot the engine withheld.
+   */
   pixels?(
     options: EngineObserveOptions,
     attemptIndex: number,
-  ): { readonly pixels: ObservationPixels; readonly maskedRegionCount?: number } | undefined;
+  ): { readonly pixels?: ObservationPixels; readonly maskedRegionCount?: number } | undefined;
   /**
    * A scripted screen, built once per attempt with a stage for timed
    * mutations: `observe` reports it, `locate` resolves over it with the
@@ -130,8 +146,19 @@ export interface FakeEngineBehavior {
   keyboard?: boolean;
   /** Declares `tapModifiers`, so modifiers on the tap actions reach `perform`. */
   tapModifiers?: boolean;
+  /** Declares `fullPageScreenshots`, so a full-page observation reaches `pixels`; needs `artifacts`. */
+  fullPageScreenshots?: boolean;
   /** Declares `session.back`, `restart`, and `reset` beside `open`; with a scene, the last two close the app. */
   navigation?: boolean;
+  /** The platform the engine declares it drives; default `fake`. */
+  platform?: string;
+  /**
+   * A device with a pinned app: no `session.open`, and `restart` relaunches
+   * the app, opening the scene at the fake's location. Overrides `navigation`.
+   */
+  device?: boolean;
+  /** With `device`, declares `session.openLink`: every call is a `session` record, and the app opens at the link. */
+  links?: boolean;
   /** Declares the state capability. */
   state?: boolean;
   /** Declares the artifacts capability (screenshot only). */
@@ -144,10 +171,16 @@ export interface FakeEngineBehavior {
   video?: boolean;
   /** Links `stopVideo` reports before its file, as `video/mp4` segments starting with it. */
   videoLinks?: readonly string[];
+  /** Throw to fail video finalization (`stopVideo`). */
+  onStopVideo?(attemptIndex: number): void | Promise<void>;
   /** Throw to fail state restore after startAttempt succeeded. */
   onRestore?(state: EngineState): void | Promise<void>;
+  /** Throw to fail state capture. */
+  onCapture?(): void | Promise<void>;
   /** Contributes a `gadget` fixture exercising every fixture-context facility. */
   fixtures?: boolean;
+  /** Declares that its state outlives an attempt, as a device's does: `gadget`, `app`, and `screen` become worker fixtures. */
+  isolation?: 'attempt' | 'worker';
   /** The secrets the engine declares, which `onStartAttempt` may resolve through its context. */
   secrets?: readonly Secret[];
 }
@@ -236,10 +269,13 @@ export function createFakeEngine(behavior: FakeEngineBehavior = {}): FakeEngineH
   const location = `${FAKE_APP_URL}/`;
   let videoStartedAt: string | undefined;
 
+  const { preparedWorkers } = behavior;
   const engine = defineEngine({
     name: 'fake',
     version: '1.0.0',
     spiVersion: ENGINE_SPI_VERSION,
+    platform: behavior.platform ?? 'fake',
+    ...(preparedWorkers === undefined ? {} : { prepare: async () => ({ workers: preparedWorkers }) }),
     async init(info) {
       events.push('init');
       inits.push(info);
@@ -275,10 +311,10 @@ export function createFakeEngine(behavior: FakeEngineBehavior = {}): FakeEngineH
       }
       await behavior.onEndAttempt?.(index);
     },
-    async dispose() {
+    async dispose(context) {
       disposes += 1;
       events.push('dispose');
-      await behavior.onDispose?.();
+      await behavior.onDispose?.(context);
     },
     async observe(operation, options) {
       record('observe', operation);
@@ -289,12 +325,28 @@ export function createFakeEngine(behavior: FakeEngineBehavior = {}): FakeEngineH
         location: scene?.location ?? location,
         root: scene?.root() ?? tree,
         viewport: FAKE_VIEWPORT,
-        ...(captured === undefined ? {} : { pixels: captured.pixels, maskedRegionCount: captured.maskedRegionCount ?? 0 }),
+        ...(captured?.pixels === undefined ? {} : { pixels: captured.pixels }),
+        ...(captured?.maskedRegionCount === undefined ? {} : { maskedRegionCount: captured.maskedRegionCount }),
       };
     },
     actions: behavior.actions ?? LOCATOR_ACTION_KINDS.filter((kind) => kind !== 'swipe'),
     ...(behavior.secrets === undefined ? {} : { secrets: behavior.secrets }),
-    session: {
+    session: behavior.device === true ? {
+      async restart(operation) {
+        record('session.restart', operation);
+        calls.push({ kind: 'session', attemptId: operation.attemptId, method: 'restart' });
+        sceneOf(operation)?.open(location);
+      },
+      ...(behavior.links === true
+        ? {
+            async openLink(url: string, operation: OperationContext) {
+              record('session.openLink', operation);
+              calls.push({ kind: 'session', attemptId: operation.attemptId, method: 'openLink', url });
+              sceneOf(operation)?.open(url);
+            },
+          }
+        : {}),
+    } : {
       async open(url, operation) {
         record(`session.open(${url})`, operation);
         calls.push({ kind: 'session', attemptId: operation.attemptId, method: 'open', url });
@@ -332,6 +384,8 @@ export function createFakeEngine(behavior: FakeEngineBehavior = {}): FakeEngineH
       await behavior.perform?.(ref, action, operation, current);
     },
     ...(behavior.tapModifiers === undefined ? {} : { tapModifiers: behavior.tapModifiers }),
+    ...(behavior.fullPageScreenshots === undefined ? {} : { fullPageScreenshots: behavior.fullPageScreenshots }),
+    ...(behavior.isolation === undefined ? {} : { isolation: behavior.isolation }),
     ...(behavior.pointerActions === undefined
       ? {}
       : {
@@ -362,6 +416,7 @@ export function createFakeEngine(behavior: FakeEngineBehavior = {}): FakeEngineH
           state: {
             async capture(operation) {
               record('state.capture', operation);
+              await behavior.onCapture?.();
               const state: EngineState = { format: 'fake-state', version: 1, data: { ok: true } };
               capturedStates.push(state);
               return state;
@@ -453,6 +508,7 @@ export function createFakeEngine(behavior: FakeEngineBehavior = {}): FakeEngineH
                   },
                   async stopVideo(operation) {
                     record('artifacts.stopVideo', operation);
+                    await behavior.onStopVideo?.(current);
                     const dir = attempts[current]?.artifactsDir;
                     if (dir === undefined || videoStartedAt === undefined) return [];
                     mkdirSync(path.join(dir, 'video'), { recursive: true });

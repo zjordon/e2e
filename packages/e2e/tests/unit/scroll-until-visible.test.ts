@@ -8,9 +8,9 @@
  */
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { EngineError, resolveExpression, type NodeRef, type SemanticNode } from '../../src/engine/index.ts';
-import { sleep } from '../../src/internal/time.ts';
-import type { Locator, Screen } from '../../src/types.ts';
+import { EngineError, resolveExpression, type NodeRef, type SemanticNode } from '@e2e-dev/core/lib/engine/index';
+import { sleep } from '@e2e-dev/core/lib/internal/time';
+import type { Locator, Screen } from '@e2e-dev/core/lib/types';
 import { invalid } from '../helpers/invalid.ts';
 import { screenOver } from '../helpers/screen-over.ts';
 
@@ -25,6 +25,7 @@ const feed = (...children: readonly SemanticNode[]): SemanticNode => ({
 });
 const ROOT: NodeRef = { id: 'root', revision: '' };
 const VIEWPORT = { width: 390, height: 844 } as const;
+const SWIPE_MS = 16;
 type ScrollOptions = Parameters<Screen['scrollUntilVisible']>[1];
 
 interface Swipe {
@@ -68,6 +69,8 @@ function scrollScreen(script: ScrollScript) {
               await sleep(budget);
               throw new EngineError('OPERATION_TIMEOUT', `swipe exceeded ${budget} ms`, { retryable: false });
             }
+            // A swipe resolves once the scroll it caused is on screen, a frame or more later.
+            await sleep(SWIPE_MS);
             swipes.push({ ref: ref.id, direction: action.direction, momentum: action.momentum });
           },
         }),
@@ -244,7 +247,7 @@ describe('screen.scrollUntilVisible', () => {
 });
 
 describe("a locator made by another target's screen", () => {
-  const FOREIGN = "the one given belongs to another target's screen or another attempt";
+  const FOREIGN = "the one given belongs to another target's screen or another engine session";
   const targets = () => ({
     web: scrollScreen({ screens: [[TARGET]] }),
     mobile: scrollScreen({ screens: [[TARGET]] }),

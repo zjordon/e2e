@@ -10,10 +10,9 @@
 
 import { chromium, type Browser, type Page } from 'playwright-core';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import type { SemanticNode } from 'e2e/engine';
+import type { SemanticNode } from '@e2e-dev/core/engine';
 import { captureDocument } from '../../src/observation.ts';
-import { readSemanticsFunction } from '../../src/in-page/read-semantics.ts';
-import { SECURE_FIELD_SELECTOR } from '../../src/read-node.ts';
+import { readSemanticsFunction, SECURE_FIELD_SELECTOR } from '@e2e-dev/dom';
 
 let browser: Browser;
 let page: Page;
@@ -59,6 +58,7 @@ const PAGE = `
   <div id="skipping" style="content-visibility:hidden;width:50px;height:50px"><button id="skipped">Skipped</button></div>
   <skip-host id="skipping-host" style="content-visibility:hidden;display:block;width:50px;height:50px"><button id="skipped-slotted">Slotted</button></skip-host>
   <div id="vis-parent" style="visibility:hidden"><button id="vis-child" style="visibility:visible">Shown child</button></div>
+  <label><input id="shrunk-checkbox" type="checkbox" style="opacity:0;width:0;height:0;margin:0;position:absolute">Agree</label>
   <script>
     customElements.define('skip-host', class extends HTMLElement {
       connectedCallback() { this.attachShadow({ mode: 'open' }).innerHTML = '<div><slot></slot></div>'; }
@@ -96,6 +96,7 @@ describe('visibility agrees with Playwright', () => {
     ['a button slotted under a content-visibility: hidden host', '#skipped-slotted', true],
     ['a visibility: hidden parent', '#vis-parent', true],
     ['a child that sets visibility: visible under a hidden parent', '#vis-child', false],
+    ['a checkbox its label draws over no box, which the observation still lists', '#shrunk-checkbox', true],
   ])('%s', async (_case, selector, hidden) => {
     expect(await hiddenOf(selector)).toEqual({ reader: hidden, playwright: hidden });
   });
@@ -220,6 +221,46 @@ describe('an inert subtree', () => {
     `);
     const buttons = (await captureTree()).filter((node) => node.role === 'button').map((node) => node.name);
     expect(buttons).toEqual(['Outside']);
+  });
+});
+
+describe('an open modal dialog', () => {
+  const buttonNames = async () => (await captureTree()).filter((node) => node.role === 'button').map((node) => node.name);
+
+  it('leaves the page behind it out of the tree, while Playwright still calls that page visible', async () => {
+    await page.setContent(`
+      <main><h2>Store</h2><button id="behind">Add to cart</button></main>
+      <dialog id="consent"><p>We use cookies.</p><button>Accept</button></dialog>
+      <script>document.getElementById('consent').showModal();</script>
+    `);
+    const names = (await captureTree()).map((node) => node.name).filter((name) => name !== undefined);
+    expect(names).toContain('Accept');
+    expect(names).not.toContain('Add to cart');
+    expect(names).not.toContain('Store');
+    expect(await hiddenOf('#behind')).toEqual({ reader: false, playwright: false });
+  });
+
+  it('keeps the dialog holding focus when two were shown out of tree order, with no show order recorded', async () => {
+    await page.setContent(`
+      <dialog id="first"><button>First dialog</button></dialog>
+      <dialog id="second"><button>Second dialog</button></dialog>
+      <script>document.getElementById('second').showModal(); document.getElementById('first').showModal();</script>
+    `);
+    expect(await buttonNames()).toEqual(['First dialog']);
+  });
+
+  it('leaves the page alone for a dialog shown without a modal, and once a modal dialog closes', async () => {
+    await page.setContent(`
+      <button>Page button</button>
+      <dialog id="plain"><button>Plain dialog</button></dialog>
+      <dialog id="modal"><button>Modal dialog</button></dialog>
+      <script>
+        document.getElementById('plain').show();
+        document.getElementById('modal').showModal();
+        document.getElementById('modal').close();
+      </script>
+    `);
+    expect(await buttonNames()).toEqual(['Page button', 'Plain dialog']);
   });
 });
 

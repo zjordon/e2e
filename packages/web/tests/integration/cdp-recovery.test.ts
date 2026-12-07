@@ -4,8 +4,8 @@ import { existsSync, mkdtempSync, readFileSync, rmSync, statSync } from 'node:fs
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
-import { chromium } from 'playwright-core';
-import type { EngineFixtureContext, EngineHandle, OperationContext } from 'e2e/engine';
+import { chromium, type Page } from 'playwright-core';
+import type { EngineFixtureContext, EngineHandle, OperationContext } from '@e2e-dev/core/engine';
 import { web as webEngine, surfaceOf, type WebConnectOptions, type WebOptions, type Browser } from '../../src/index.ts';
 import { closeRemoteChrome, launchRemoteChrome, type RemoteChrome } from '../helpers/cdp-host.ts';
 import { startFixtureApp, type FixtureApp } from '../helpers/fixture-app.ts';
@@ -58,6 +58,7 @@ describe('CDP session recovery', () => {
   function fixtureOf(engine: EngineHandle, timeoutMs = 10_000): Browser {
     return engine.fixtures!['browser']!({
       operation: () => operation(timeoutMs),
+      signal: new AbortController().signal,
       app: { resolveUrl: (url: string) => new URL(url, app.url).href },
       expectable: (target: object) => target,
       fixture: (_name: string, target: object) => target,
@@ -133,6 +134,90 @@ describe('CDP session recovery', () => {
       expect(remote.proc.exitCode).toBeNull();
       expect(remote.proc.signalCode).toBeNull();
       await closeRemoteChrome(remote);
+    }
+  }, 60_000);
+
+  it('identifies the persistent browser by its own endpoint, after reconnect too', async () => {
+    const remote = await host();
+    const { port } = new URL(remote.endpoint);
+    const reported = await (await fetch(`http://127.0.0.1:${port}/json/version`)).json() as { Browser: string };
+    const engine = await start({ cdpEndpoint: () => remote.endpoint, reconnectEndpoint: () => remote.endpoint });
+    // One fixture, as a test body keeps it across the reconnect.
+    const fixture = fixtureOf(engine);
+    const identity = () => ({ name: fixture.name, version: fixture.version });
+    try {
+      expect(identity()).toEqual({ name: 'chromium', version: reported.Browser.split('/')[1] });
+      const dropped = surfaceOf(engine)!.context().browser()!;
+      await dropped.close();
+      expect((await engine.locate!(heading, operation()))[0]?.name).toBe('Login');
+      // Both connections reach the same Chrome, so the value cannot tell them apart: the replacement has to be the one asked.
+      const replacement = surfaceOf(engine)!.context().browser()!;
+      expect(replacement).not.toBe(dropped);
+      const asked = vi.spyOn(replacement, 'version');
+      expect(identity()).toEqual({ name: 'chromium', version: reported.Browser.split('/')[1] });
+      expect(asked).toHaveBeenCalled();
+    } finally {
+      await engine.dispose!(cleanup());
+      await closeRemoteChrome(remote);
+    }
+  }, 60_000);
+
+  it('emulates the configured and requested media on the persistent page, after reconnect too', async () => {
+    const remote = await host();
+    const engine = await start(
+      { cdpEndpoint: () => remote.endpoint, reconnectEndpoint: () => remote.endpoint },
+      { colorScheme: 'dark' },
+    );
+    const media = () => surfaceOf(engine)!.page().evaluate(() => ({
+      dark: matchMedia('(prefers-color-scheme: dark)').matches,
+      reduce: matchMedia('(prefers-reduced-motion: reduce)').matches,
+    }));
+    try {
+      await fixtureOf(engine).emulateMedia({ reducedMotion: 'reduce' });
+      expect(await media()).toEqual({ dark: true, reduce: true });
+      const live = surfaceOf(engine)!;
+      const [popup] = await Promise.all([
+        live.context().waitForEvent('page'),
+        live.page().evaluate(() => { window.open('/'); }),
+      ]);
+      await popup.waitForLoadState('load');
+      const popupReduced = () => popup.evaluate(() => matchMedia('(prefers-reduced-motion: reduce)').matches);
+      expect(await popupReduced()).toBe(true);
+      await live.context().browser()!.close();
+      expect((await engine.locate!(heading, operation()))[0]?.name).toBe('Login');
+      expect(await media()).toEqual({ dark: true, reduce: true });
+      // The app's own tab outlives the transport, and the new one emulates on it again.
+      const reopened = surfaceOf(engine)!.context().pages().find((page) => page.url().endsWith('/') && page !== surfaceOf(engine)!.page());
+      expect(reopened).toBeDefined();
+      expect(await reopened!.evaluate(() => matchMedia('(prefers-reduced-motion: reduce)').matches)).toBe(true);
+    } finally {
+      await engine.dispose!(cleanup());
+      await closeRemoteChrome(remote);
+    }
+  }, 60_000);
+
+  it('keeps the browser offline after reconnect, and puts it back online when the test does', async () => {
+    const remote = await host();
+    const engine = await start({ cdpEndpoint: () => remote.endpoint, reconnectEndpoint: () => remote.endpoint });
+    const answered = (page: Page) => page.evaluate(() => fetch('/form', { cache: 'no-store' }).then((response) => response.ok, () => false));
+    const browser = fixtureOf(engine);
+    await browser.setNetwork('offline');
+    expect(await answered(surfaceOf(engine)!.page())).toBe(false);
+    await surfaceOf(engine)!.context().browser()!.close();
+    expect((await engine.locate!(heading, operation()))[0]?.name).toBe('Login');
+    expect(await answered(surfaceOf(engine)!.page())).toBe(false);
+    await browser.setNetwork('online');
+    expect(await answered(surfaceOf(engine)!.page())).toBe(true);
+    // The host's browser outlives an attempt that ended offline, and is online again without it.
+    await browser.setNetwork('offline');
+    await engine.dispose!(cleanup());
+    const direct = await chromium.connectOverCDP(remote.endpoint);
+    try {
+      const page = direct.contexts()[0]?.pages().find((open) => open.url().endsWith('/login'));
+      expect(page).toBeDefined();
+      expect(await answered(page!)).toBe(true);
+    } finally {
+      await direct.close();
     }
   }, 60_000);
 
@@ -230,6 +315,21 @@ describe('CDP session recovery', () => {
       await engine.dispose!(cleanup());
       await closeRemoteChrome(remote);
     }
+  }, 60_000);
+
+  it('keeps a tab the app opened in the background across a reconnect', async () => {
+    const remote = await host();
+    const engine = await start({ cdpEndpoint: () => remote.endpoint, reconnectEndpoint: () => remote.endpoint });
+    const browser = fixtureOf(engine);
+    await browser.evaluate(`void window.open(${JSON.stringify(`${app.url}/login`)}, '_blank')`);
+    await expect.poll(() => browser.tabs().length).toBe(2);
+    const [own, background] = browser.tabs();
+    await surfaceOf(engine)!.context().browser()!.close();
+    await engine.observe!(operation());
+    expect(browser.tabs()).toEqual([own, background]);
+    expect(own!.isActive()).toBe(true);
+    await background!.activate();
+    expect(await browser.url()).toBe(`${app.url}/login`);
   }, 60_000);
 
   it('bounds a hung reconnect resolver and propagates cancellation to it', async () => {
@@ -507,6 +607,8 @@ describe('CDP session recovery', () => {
     const remote = await host();
     const engine = await start({ cdpEndpoint: () => remote.endpoint, reconnectEndpoint: () => remote.endpoint });
     await surfaceOf(engine)!.page().evaluate(() => {
+      // A polyfill that replaces the global must not hide the record the init script made.
+      Reflect.set(globalThis, 'WeakMap', Map);
       document.body.innerHTML = '';
       document.body.style.background = 'blue';
       const field = document.createElement('input');

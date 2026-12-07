@@ -3,11 +3,14 @@
  * stored credentials, refreshes them ahead of expiry, replaces the SDK's key
  * header with the bearer token, and hands the request to the provider; on a
  * 401 it refreshes once and retries, or, with nothing to refresh, reports
- * that the user signs in again. One refresh serves every model instance
- * and every concurrent call over the same credentials, because vendors that
- * rotate refresh tokens reject the second concurrent refresh.
+ * that the user signs in again. One refresh serves every model instance,
+ * every concurrent call, and every worker process over the same credentials
+ * file, because vendors that rotate refresh tokens reject the second
+ * concurrent refresh.
  */
 
+import { registerProviderKey } from '@e2e-dev/core/lib/run/secrecy';
+import { withAbort } from '@e2e-dev/core/lib/internal/time';
 import { OAuthError, describeResponse } from './errors.ts';
 import type { CredentialStore, FetchFunction, OAuthCredentials, OAuthProvider } from './types.ts';
 
@@ -66,12 +69,20 @@ export function createOAuthFetch<Credentials extends OAuthCredentials>(
       );
     }
     // What this process renewed wins over a source that could not keep it; the store holds this provider's own shape.
-    return (shared.renewed.get(provider.id) ?? stored) as Credentials;
+    return known((shared.renewed.get(provider.id) ?? stored) as Credentials);
   }
 
-  async function persist(renewed: Credentials): Promise<void> {
+  /** `credentials`, once the run redacts them like a provider key: before a token is sent anywhere, to the vendor's API or its token endpoint, an answer that quotes it back is covered. */
+  function known(credentials: Credentials): Credentials {
+    registerProviderKey(`${provider.id}.access-token`, credentials.access);
+    registerProviderKey(`${provider.id}.refresh-token`, credentials.refresh);
+    return credentials;
+  }
+
+  /** Stores what `sent` was renewed to, unless a login or logout replaced `sent` meanwhile. */
+  async function persist(sent: Credentials, renewed: Credentials): Promise<void> {
     try {
-      await store.set(provider.id, renewed);
+      await store.replace(provider.id, sent, renewed);
       shared.renewed.delete(provider.id);
     } catch (cause) {
       if (!(cause instanceof OAuthError && cause.code === 'MISCONFIGURED')) throw cause;
@@ -93,21 +104,29 @@ export function createOAuthFetch<Credentials extends OAuthCredentials>(
     let pending = shared.refreshing.get(provider.id) as Promise<Credentials> | undefined;
     if (pending === undefined) {
       pending = (async () => {
-        // Another process may have refreshed already: prefer what the store holds now.
-        const latest = await current();
-        if (latest.access !== stale.access && !expiring(latest)) return latest;
-        try {
-          const renewed = await provider.refresh(latest);
-          await persist(renewed);
-          return renewed;
-        } catch (cause) {
-          if (cause instanceof OAuthError && cause.code === 'LOGIN_REQUIRED') {
-            const rotated = await rotatedElsewhere(latest);
-            if (rotated !== undefined) return rotated;
-            throw new OAuthError('LOGIN_REQUIRED', `${cause.message}; ${remedy}`, { cause });
+        const outcome = await store.exclusive(provider.id, async () => {
+          // Another process may have refreshed already: prefer what the store holds now.
+          const latest = await current();
+          if (latest.access !== stale.access && !expiring(latest)) return { renewed: latest };
+          try {
+            // No deadline: the vendor may rotate the token before a late answer,
+            // and dropping that answer loses the login.
+            const renewed = known(await provider.refresh(latest));
+            await persist(latest, renewed);
+            return { renewed };
+          } catch (cause) {
+            if (cause instanceof OAuthError && cause.code === 'LOGIN_REQUIRED') {
+              return { rejected: cause, sent: latest };
+            }
+            throw cause;
           }
-          throw cause;
-        }
+        });
+        if ('renewed' in outcome) return outcome.renewed;
+        // After the lock, so waiters on a revoked login do not wait out each other's poll.
+        const rotated = await rotatedElsewhere(outcome.sent);
+        if (rotated !== undefined) return rotated;
+        const { rejected } = outcome;
+        throw new OAuthError('LOGIN_REQUIRED', `${rejected.message}; ${remedy}`, { cause: rejected });
       })().finally(() => shared.refreshing.delete(provider.id));
       shared.refreshing.set(provider.id, pending);
     }
@@ -117,26 +136,29 @@ export function createOAuthFetch<Credentials extends OAuthCredentials>(
   return async (input, init) => {
     // Captured once so the request can be sent again after a refresh; a body stream is read here.
     const base = new Request(input, init);
-    const body = base.method === 'GET' || base.method === 'HEAD' ? undefined : await base.arrayBuffer();
-    const attempt = (credentials: Credentials) => {
-      const headers = new Headers(base.headers);
-      headers.delete('x-api-key');
-      headers.set('authorization', `Bearer ${credentials.access}`);
-      headers.set('user-agent', options.userAgent);
-      const request = new Request(base.url, { method: base.method, headers, signal: base.signal, ...(body === undefined ? {} : { body }) });
-      return provider.send === undefined ? upstream(request) : provider.send(request, credentials, upstream);
-    };
+    return withAbort(async () => {
+      const body = base.method === 'GET' || base.method === 'HEAD' ? undefined : await base.arrayBuffer();
+      const attempt = (credentials: Credentials) => {
+        base.signal.throwIfAborted();
+        const headers = new Headers(base.headers);
+        headers.delete('x-api-key');
+        headers.set('authorization', `Bearer ${credentials.access}`);
+        headers.set('user-agent', options.userAgent);
+        const request = new Request(base.url, { method: base.method, headers, signal: base.signal, ...(body === undefined ? {} : { body }) });
+        return provider.send === undefined ? upstream(request) : provider.send(request, credentials, upstream);
+      };
 
-    let credentials = await current();
-    if (expiring(credentials)) credentials = await refresh(credentials);
-    const response = await attempt(credentials);
-    if (response.status !== 401) return response;
-    // Nothing to refresh (Copilot's GitHub token) means the token is revoked for good.
-    if (credentials.refresh === '') {
-      throw new OAuthError('LOGIN_REQUIRED', `${provider.name} rejected the stored token (${await describeResponse(response)}); ${remedy}`);
-    }
-    await response.body?.cancel();
-    return attempt(await refresh(credentials));
+      let credentials = await current();
+      if (expiring(credentials)) credentials = await refresh(credentials);
+      const response = await attempt(credentials);
+      if (response.status !== 401) return response;
+      // Nothing to refresh (Copilot's GitHub token) means the token is revoked for good.
+      if (credentials.refresh === '') {
+        throw new OAuthError('LOGIN_REQUIRED', `${provider.name} rejected the stored token (${await describeResponse(response)}); ${remedy}`);
+      }
+      await response.body?.cancel();
+      return attempt(await refresh(credentials));
+    }, base.signal, () => base.signal.reason);
   };
 }
 

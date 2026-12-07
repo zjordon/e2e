@@ -4,12 +4,12 @@
  * radio's value apart from its checked state.
  */
 
-import { chromium, type Browser, type ElementHandle, type Page } from 'playwright-core';
+import { chromium, type Browser, type Page } from 'playwright-core';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import type { SemanticNode } from 'e2e/engine';
+import type { SemanticNode } from '@e2e-dev/core/engine';
 import { captureDocument } from '../../src/observation.ts';
-import { readSemanticsFunction } from '../../src/in-page/read-semantics.ts';
-import { SECURE_FIELD_SELECTOR } from '../../src/read-node.ts';
+import { readSemanticsFunction, SECURE_FIELD_SELECTOR } from '@e2e-dev/dom';
+import { Published } from '../helpers/published.ts';
 
 let browser: Browser;
 let page: Page;
@@ -26,18 +26,18 @@ afterAll(async () => {
 /** One observation of the page through the same capture the engine uses, keyed by test id. */
 async function captureByTestId(): Promise<Map<string | undefined, SemanticNode>> {
   let nextId = 1;
-  const published = new Map<string, ElementHandle<Element>>();
+  const published = new Published();
   const { tree } = await captureDocument(
     {
       testIdAttribute: 'data-testid',
       site: undefined,
       reserveIds: (count) => { const first = nextId; nextId += count; return first; },
-      commit: (id, element) => { published.set(id, element); },
+      commit: published.commit,
     },
     page,
     { framePath: [], budget: 100, deadline: Date.now() + 10_000, signal: new AbortController().signal },
   );
-  await Promise.all([...published.values()].map((element) => element.dispose()));
+  published.dispose();
   const nodes: SemanticNode[] = [];
   const walk = (node: SemanticNode) => { nodes.push(node); for (const child of node.children ?? []) walk(child); };
   walk(tree);
@@ -45,6 +45,80 @@ async function captureByTestId(): Promise<Map<string | undefined, SemanticNode>>
 }
 
 describe('checked and selected', () => {
+  it('lists closed-select choices but excludes explicitly hidden options and optgroups', async () => {
+    await page.setContent(`
+      <select aria-label="Plan">
+        <option data-testid="visible" selected value="internal-token">Visible</option>
+        <option data-testid="disabled" disabled>Disabled</option>
+        <option data-testid="hidden" hidden>Hidden</option>
+        <option data-testid="display" style="display:none">No display</option>
+        <option data-testid="visibility" style="visibility:hidden">No visibility</option>
+        <option data-testid="aria" aria-hidden="true">No aria</option>
+        <optgroup hidden label="Hidden group"><option data-testid="group">Hidden group choice</option></optgroup>
+        <optgroup style="visibility:hidden" label="Restored group"><option data-testid="restored" style="visibility:visible">Restored</option></optgroup>
+      </select>
+    `);
+    const nodes = await captureByTestId();
+    expect(nodes.get('visible')).toMatchObject({ name: 'Visible', states: { selected: true } });
+    expect(nodes.get('visible')?.value).toBeUndefined();
+    expect(nodes.get('visible')?.states?.hidden).toBeUndefined();
+    expect(nodes.get('disabled')).toMatchObject({ name: 'Disabled', states: { disabled: true } });
+    expect(nodes.has('restored')).toBe(true);
+    expect(nodes.has('visibility')).toBe(true);
+    for (const id of ['hidden', 'display', 'aria', 'group']) expect(nodes.has(id)).toBe(false);
+    expect(await page.getByRole('option').allTextContents()).toEqual(['Visible', 'Disabled', 'No visibility', 'Restored']);
+  });
+
+  it('lists a checkbox or radio its own label draws over no box as shown, with its checked state', async () => {
+    await page.setContent(`
+      <style>.shrunk { opacity: 0; width: 0; height: 0; margin: 0; position: absolute }</style>
+      <label><input class="shrunk" type="checkbox" data-testid="agree" checked>Agree</label>
+      <label><input class="shrunk" type="radio" data-testid="large">Large</label>
+      <input class="shrunk" type="checkbox" id="unlabelled" data-testid="hidden-label"><label for="unlabelled" style="display:none">Gone</label>
+    `);
+    const nodes = await captureByTestId();
+    expect(nodes.get('agree')).toMatchObject({ role: 'checkbox', name: 'Agree', states: { checked: true } });
+    expect(nodes.get('large')).toMatchObject({ role: 'radio', name: 'Large', states: { checked: false } });
+    for (const id of ['agree', 'large']) expect(nodes.get(id)?.states?.hidden).not.toBe(true);
+    expect(nodes.has('hidden-label')).toBe(false);
+  });
+
+  it('leaves out a box-less control no label of its own draws in a way a tap can click', async () => {
+    await page.setContent(`
+      <style>.shrunk { opacity: 0; width: 0; height: 0; margin: 0; padding: 0; border: 0; position: absolute }</style>
+      <label><input class="shrunk" type="checkbox" data-testid="invisible" style="visibility:hidden">Invisible</label>
+      <label><input class="shrunk" type="text" data-testid="text">Name</label>
+      <skip-slot><input class="shrunk" type="checkbox" id="skipped" data-testid="skipped"></skip-slot>
+      <label for="skipped">Skipped</label>
+      <label style="display:contents"><input class="shrunk" type="checkbox" data-testid="contents"><span>Contents</span></label>
+      <label><input class="shrunk" type="checkbox" data-testid="link">Accept <a href="#terms">the terms</a></label>
+      <label role="button"><input class="shrunk" type="checkbox" data-testid="button-label">Button</label>
+      <label role="link"><input class="shrunk" type="checkbox" data-testid="link-label">Link</label>
+      <label contenteditable><input class="shrunk" type="checkbox" data-testid="editable-label">Editable</label>
+      <script>
+        customElements.define('skip-slot', class extends HTMLElement {
+          connectedCallback() {
+            this.attachShadow({ mode: 'open' }).innerHTML = '<div style="content-visibility:hidden;width:50px;height:50px"><slot></slot></div>';
+          }
+        });
+      </script>
+    `);
+    const nodes = await captureByTestId();
+    for (const id of ['invisible', 'text', 'skipped', 'contents', 'link', 'button-label', 'link-label', 'editable-label']) {
+      expect(nodes.has(id), id).toBe(false);
+    }
+  });
+
+  it('applies the option limit to offered choices after hidden options are excluded', async () => {
+    await page.setContent(`<select aria-label="Many choices">${'<option hidden>Excluded</option>'.repeat(60)}${Array.from({ length: 61 }, (_, index) => `<option data-testid="choice-${index}">Choice ${index}</option>`).join('')}</select>`);
+    const nodes = await captureByTestId();
+    expect(nodes.get('choice-0')?.name).toBe('Choice 0');
+    expect(nodes.get('choice-59')?.name).toBe('Choice 59');
+    expect(nodes.has('choice-60')).toBe(false);
+    expect([...nodes.values()].filter((node) => node.role === 'option')).toHaveLength(60);
+    expect(await page.getByRole('option').count()).toBe(61);
+  });
+
   it('reads selected boolean values without case sensitivity while native option state wins', async () => {
     await page.setContent(`
       <div role="tablist">
@@ -67,6 +141,13 @@ describe('checked and selected', () => {
     expect(nodes.get('embedded')?.name).toBe('Pick Chosen');
     expect(await page.getByRole('tab', { selected: true }).allTextContents()).toEqual(['All', 'Recent']);
     expect(await page.getByRole('button', { name: 'Pick Chosen', exact: true }).count()).toBe(1);
+  });
+
+  it('keeps a range widget\'s value out of the tree, which the model and recordings read', async () => {
+    await page.setContent('<div role="slider" aria-label="Volume" aria-valuenow="50" tabindex="0" data-testid="volume" style="width:100px;height:10px"></div>');
+    const nodes = await captureByTestId();
+    expect(nodes.get('volume')?.role).toBe('slider');
+    expect(nodes.get('volume')?.value).toBeUndefined();
   });
 
   it('excludes uppercase hidden subtrees from observations and names but reads hidden references whole', async () => {

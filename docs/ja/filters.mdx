@@ -1,0 +1,211 @@
+---
+title: テストフィルター
+description: "--changed-since を使ったテストフィルターでプルリクエストの影響を受ける可能性のあるテストだけを実行し、影響を受ける可能性が最も高いテストから開始して CI を高速化します。"
+"og:image": "https://e2e.com/docs/images/og/filters.png?v=2de53e0ea4"
+"twitter:image": "https://e2e.com/docs/images/og/filters.png?v=2de53e0ea4"
+---
+
+import { Video } from '../snippets/video.jsx';
+
+`--changed-since <ref>` を指定すると、テストフィルターがその ref 以降の変更では影響を受けないテストを除外し、失敗する可能性の高いテストのファイルから開始します。デシジョンフィルターは、Jev などの[デシジョンモデル](/decision-models)に各テストについて質問します。`main` やローカルでの実行のように、このフラグを指定しなければすべてのテストが実行されます。
+
+<Video>
+  <video src="/images/filters.mp4" aria-label="2 つの実行を並べて表示しています。--changed-since を使う実行では、デシジョンフィルターが 27 件中 25 件を除外し、12 秒で成功します。全テストの実行は 30 秒後も続いています。" muted loop playsInline controls />
+
+  `--changed-since origin/main` を指定すると、デシジョンフィルターが 27 件中 25 件を除外します。
+</Video>
+
+## デシジョンフィルターを追加する
+
+<CodeGroup>
+```bash npm
+npm install -D @e2e-dev/decision ai
+```
+
+```bash pnpm
+pnpm add -D @e2e-dev/decision ai
+```
+
+```bash bun
+bun add -d @e2e-dev/decision ai
+```
+</CodeGroup>
+
+```ts title="e2e.config.ts"
+import type { E2EConfig } from 'e2e';
+import { web } from '@e2e-dev/web';
+import { gateway } from 'ai';
+import { decisionFilter } from '@e2e-dev/decision';
+
+export default {
+  targets: [{ engine: web(), app: { url: 'http://localhost:3000' } }],
+  filters: [decisionFilter({ model: gateway.decisionModel('typesafe-ai/jev') })],
+} satisfies E2EConfig;
+```
+
+CI では、プルリクエストに `--changed-since` を指定し、e2e のステップに AI Gateway のキーを渡します。
+
+```yaml title=".github/workflows/e2e.yml"
+steps:
+  - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+    with:
+      fetch-depth: 0
+  # ...
+  - run: npx e2e run ${{ github.event_name == 'pull_request' && format('--changed-since origin/{0}', github.base_ref) || '' }}
+    env:
+      AI_GATEWAY_API_KEY: ${{ secrets.AI_GATEWAY_API_KEY }}
+```
+
+`--changed-since` は `pull_request` イベントにだけ渡し、push、マージキュー、スケジュール実行では引き続きスイート全体を実行します。`pull_request_target` では絶対に使わないでください（信頼できないフォークの差分がシークレットと並んで実行されるためです）。`fetch-depth: 0` により、git がマージベースを計算するためのベースブランチの履歴を取得できます。これがないと実行は失敗します。
+
+デシジョンフィルターはブランチのコミットをマージベースと比較し、差分とテストファイルおよびセットアップファイル（静的なシークレットは秘匿されますが、シークレットプロバイダーが返す値は対象外）を読み取り、影響を受ける可能性が 20% 未満と評価されたテストをスキップします。モデルが判定できないテスト（非常に大きな差分、大きすぎるテストファイル、フォークからのプルリクエストで API キーがないことによる呼び出し失敗など）は引き続き実行され、出力に警告が表示され、直接編集されたテストが優先的に先に実行されます。`ai` 7.0.134 以降が必要です。
+
+`boolean` の質問に答える[デシジョンモデル](/decision-models)であればどれでも使えます（例: `@ai-sdk/typesafe-ai` 経由で `TYPESAFE_AI_API_KEY` を使って直接呼び出す `typeSafeAi.decisionModel('jev-latest')`）。`{ gateway: { zeroDataRetention: true } }` のようなゲートウェイ設定には `providerOptions` を渡します。
+
+## ローカルで結果を確認する
+
+<CodeGroup>
+```bash npm
+npx e2e list --changed-since origin/main
+```
+
+```bash pnpm
+pnpm exec e2e list --changed-since origin/main
+```
+
+```bash bun
+bunx e2e list --changed-since origin/main
+```
+</CodeGroup>
+
+`e2e list` は、フィルターがスキップしたすべてのテストとその理由を表示します。アプリは起動せず、実行時と同じモデル呼び出しを行います。フィルターが差分を読めるよう、先に変更をコミットしてください。
+
+## 常に実行されるもの
+
+- `--changed-since` が指定されていない場合（またはマージベース以降に変更がない場合）のスイート全体。
+- `--last-failed` による再実行と、2 回目以降の `--watch` による再実行。
+
+デシジョンフィルターは、次のテストも常に実行します。
+
+- テストファイル、セットアップファイル、または保存済みスクリーンショットが変更されたテスト。
+- `e2e.config.*` や依存関係のロックファイル（`pnpm-lock.yaml`、`Podfile.lock`、`gradle.lockfile`、`Gemfile.lock`、`go.sum`、`Cargo.lock`、`libs.versions.toml` など）が変更された場合のスイート全体。
+
+フィルターが例外を投げる、不正な結果を返す、または 5 分でタイムアウトした場合、e2e は警告を出力し、そのフィルターは何も除外しません（チェーンの後続フィルターは引き続き実行されます）。他の CI サービスでは、マージベースを取得できるだけの git 履歴を fetch したうえで、プルリクエストのビルドに `--changed-since origin/main` を渡してください（[GitLab](/ci/gitlab#run-only-affected-tests) を参照）。`--shard` を使う場合、各シャードは自身の担当分だけをフィルタリングします。
+
+## 失敗しそうなものから開始する
+
+デシジョンフィルターは残したすべてのテストを影響を受ける可能性でスコア付けし（直接編集されたテスト、セットアップ、スナップショットは 100%、それ以外はモデルの確率）、失敗が早く見つかるようにリスクの高いファイルから先に実行します。特に `--max-failures` や CI のデフォルトである 1 ワーカー実行で効果的です。各優先度帯の中では、複数ワーカー実行時に[実行時間の履歴](/ci#cache-the-timings-history)でも並べ替えます。
+
+自作のフィルターでも、0 から 1 の `relevance` スコアを返すことで同じ順序付けができます（[下記参照](#write-your-own)）。
+
+## 結果の表示
+
+- **ターミナル**: `decision kept 7 of 77 tests, left out 70 (1 call, 17.6k tokens, $0.0007)` のように、フィルターごとに 1 行表示します。デシジョンフィルターの注記末尾には、モデル呼び出し回数、トークン数、AI Gateway のようにプロバイダーが報告する場合は費用が付きます。スコアが複数の段階に分かれる場合は、`ranked 7 of 7 tests by relevance, likeliest first` のような行が続きます。サマリーには `Left out` 行が追加されます。フィルターによって実行対象がなくなった場合、アプリを起動せずに成功します。
+- **[プルリクエストコメント](/github)と `summary.md`**: `7 passed, 70 left out by filters` という見出しと、各テストと理由を示す折りたたみ表が表示されます。
+- **`junit.xml` と `report.json`**: 除外した各テストはスキップされたケースになります。レポートには `run.filters`、`run.changes` とともに `skip.filter` が入ります。[レポーター](/reference/reporters#test-filters)を参照してください。
+
+## デシジョンフィルターを調整する
+
+デシジョンフィルターをラップすると、判定対象を変えられます。次の例は、`infra/` が変わると全テストを実行し、これらのテストが扱わない `apps/mobile/` を変更対象から外し、`smoke` テストは常に実行します。
+
+```ts title="tuned-filter.ts"
+import type { TestFilter } from 'e2e';
+import { gateway } from 'ai';
+import { decisionFilter } from '@e2e-dev/decision';
+
+const decision = decisionFilter({ model: gateway.decisionModel('typesafe-ai/jev') });
+
+export const tuned = {
+  name: 'decision',
+  filter(tests, context) {
+    if (context.changes.files.some((file) => file.startsWith('infra/'))) return { exclude: {}, note: 'infra/ changed' };
+    const judged = tests.filter((test) => !test.tags.includes('smoke'));
+    const files = context.changes.files.filter((file) => !file.startsWith('apps/mobile/'));
+    if (files.length === 0) return { exclude: Object.fromEntries(judged.map((test) => [test.id, 'only apps/mobile/ changed'])) };
+    return decision.filter(judged, { ...context, changes: { ...context.changes, files } });
+  },
+} satisfies TestFilter;
+```
+
+`filters` 内の `decisionFilter(...)` を `tuned` に置き換えます。特定のプルリクエストで全テストを実行するには、`all-tests` ラベルが付いている場合に `--changed-since` を省略します。ラベルを付けたときに実行が始まるよう、イベントに `labeled` を追加してください。
+
+```yaml title=".github/workflows/e2e.yml"
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, labeled]
+# ...
+      - run: npx e2e run ${{ github.event_name == 'pull_request' && !contains(github.event.pull_request.labels.*.name, 'all-tests') && format('--changed-since origin/{0}', github.base_ref) || '' }}
+```
+
+## 独自に実装する
+
+フィルターは `{ name, filter }` です。`filter` はテストと変更を受け取り、除外するテストを理由付きで返します。`relevance` で残りに 0〜1 のスコアを付けることもできます。次の例は、変更されたパスをテストタグに対応付け、変更が及ぶ領域のテストから開始します。
+
+```ts title="areas-filter.ts"
+import type { TestFilter } from 'e2e';
+
+/** The test tags each part of the app reaches, by path from the repository root. */
+const AREAS: Readonly<Record<string, readonly string[]>> = {
+  'src/todos/': ['todos'],
+  'src/auth/': ['auth', 'smoke'],
+  'src/checkout/': ['checkout'],
+};
+/** Every tag an area reaches; a test without one always runs. */
+const AREA_TAGS: ReadonlySet<string> = new Set(Object.values(AREAS).flat());
+
+export const areas = {
+  name: 'areas',
+  filter(tests, { changes }) {
+    const reached = new Set<string>();
+    let unmapped: string | undefined;
+    for (const file of changes.files) {
+      const area = Object.keys(AREAS).find((prefix) => file.startsWith(prefix));
+      if (area === undefined) unmapped = file;
+      else for (const tag of AREAS[area] ?? []) reached.add(tag);
+    }
+    const exclude: Record<string, string> = {};
+    const relevance: Record<string, number> = {};
+    for (const test of tests) {
+      const tags = test.tags.filter((tag) => AREA_TAGS.has(tag));
+      if (tags.some((tag) => reached.has(tag))) relevance[test.id] = 1;
+      else if (tags.length > 0 && unmapped === undefined) exclude[test.id] = 'the change reaches none of its areas';
+    }
+    if (unmapped === undefined) return { exclude, relevance };
+    return { exclude, relevance, note: `${unmapped} is in no area, so areas leaves nothing out` };
+  },
+} satisfies TestFilter;
+```
+
+デシジョンフィルターより前に置くと、モデルは `areas` が残したテストだけを判定します。
+
+```ts title="e2e.config.ts"
+import type { E2EConfig } from 'e2e';
+import { web } from '@e2e-dev/web';
+import { gateway } from 'ai';
+import { decisionFilter } from '@e2e-dev/decision';
+import { areas } from './areas-filter.ts';
+
+export default {
+  targets: [{ engine: web(), app: { url: 'http://localhost:3000' } }],
+  filters: [areas, decisionFilter({ model: gateway.decisionModel('typesafe-ai/jev') })],
+} satisfies E2EConfig;
+```
+
+- `exclude` に含めなかったテストはすべて実行されます（残ったテストと同じ直列実行グループに属する除外テストも同様です）。
+- `relevance` はテスト ID を 0 から 1 のスコアに対応付けます（複数のフィルターがある場合は最大値が採用されます）。例外を投げるフィルターでも、エラーに `relevance` マップを付けておけば、直接変更されたテストを先に実行できます。
+- フィルターは順に連結されるため、各フィルターが見るのは前のフィルターが残したテストだけです。
+- 非同期処理には `signal` を渡し、プロンプトをモデルに送る前に `redact` を通してください。`redact` は静的なシークレットと認証情報のパスワード（その 8 文字以上の部分文字列を含む）をマスキングしますが、シークレットプロバイダーが返す値はそのまま通過します。
+- ワーカープロセスも設定ファイルをインポートするため、フィルタリング処理はモジュールのトップレベルではなく `filter()` の中に入れてください。
+
+型は [`TestFilter`](/reference/config#testfilter) を参照してください。
+
+## 次のステップ
+
+<CardGroup cols={2}>
+  <Card title="継続的インテグレーション" icon="rotate" href="/ci">
+    プルリクエストを検証し、シャードに分け、失敗を再実行します。
+  </Card>
+  <Card title="レポーター" icon="file-lines" href="/reference/reporters">
+    独自のレポーターから `run.changes`、`run.filters`、`skip.filter` を読み取ります。
+  </Card>
+</CardGroup>

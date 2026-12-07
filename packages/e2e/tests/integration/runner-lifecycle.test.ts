@@ -3,7 +3,7 @@ import path from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { startFixtureApp, type FixtureApp } from '../helpers/fixture-app.ts';
 import { assertValidReport } from '../helpers/report-schema.ts';
-import { resultId } from '../../src/internal/ids.ts';
+import { resultId } from '@e2e-dev/core/lib/internal/ids';
 import {
   createProject,
   listExisting,
@@ -126,6 +126,7 @@ test('consumer', { session: 'admin' }, async () => {});
       const setup = resultByTitle(outcome, 'sign in');
       expect(setup.status).toBe('failed');
       expect(setup.attempts[0]?.error?.code).toBe('INVALID_ARGUMENT');
+      expect(setup.attempts[0]?.error?.message).toContain('test.skip() cannot skip a setup test');
       expect(resultByTitle(outcome, 'consumer').skip?.cause).toBe('setup-failed');
       // The skipped tests do not fail the run; the setup does.
       expect(outcome.exitCode).toBe(1);
@@ -171,6 +172,8 @@ test.describe('wizard', { serial: true }, () => {
       expect(step1.status).toBe('skipped');
       expect(step1.skip).toEqual({ cause: 'explicit', reason: 'nothing to set up' });
       expect(resultByTitle(outcome, 'step 2 runs').status).toBe('passed');
+      // Every body started, the two that skipped themselves included.
+      expect(outcome.report.run.summary).toMatchObject({ selected: 4, executed: 4, passed: 2, skipped: 2 });
       expect(outcome.exitCode).toBe(0);
       // One realm for the ordinary tests, one for the group: the skip closed neither early.
       expect(readFileSync(logPath, 'utf8').trim().split('\n')).toEqual([
@@ -187,6 +190,246 @@ test.describe('wizard', { serial: true }, () => {
   );
 
   it(
+    'skips test.skipIf(true) and test.runIf(false) tests at collection and runs test.runIf(true), each located at its own line',
+    async () => {
+      const file = `import { test } from 'e2e';
+
+test.skipIf(true)('skipIf true', async () => {
+  throw new Error('a skipIf(true) body must never run');
+});
+test.runIf(false)('runIf false', async () => {
+  throw new Error('a runIf(false) body must never run');
+});
+test.skipIf(true)('with reason', { skip: 'not on this platform' }, async () => {});
+test.runIf(true)('runIf true', async ({ platform }) => {
+  if (platform !== 'fake') throw new Error('unexpected platform ' + platform);
+});
+test('plain', async () => {});
+`;
+      const { outcome, project } = await runProject({ 'tests/conditional.e2e.ts': file }, {});
+      for (const title of ['skipIf true', 'runIf false']) {
+        const skipped = resultByTitle(outcome, title);
+        expect(skipped.skip).toEqual({ cause: 'explicit', reason: 'skipped' });
+        expect(skipped.attempts).toEqual([]);
+      }
+      expect(resultByTitle(outcome, 'with reason').skip).toEqual({ cause: 'explicit', reason: 'not on this platform' });
+      // Lines are measured from the plain test, so each registrar call is located by the same rule as test().
+      const plain = resultByTitle(outcome, 'plain').test.source!;
+      expect(plain.file).toMatch(/tests\/conditional\.e2e\.ts$/);
+      const lines = file.split('\n');
+      const lineOf = (title: string): number => lines.findIndex((line) => line.includes(`'${title}'`));
+      const located = outcome.results.map((result) => [
+        result.test.title,
+        result.status,
+        result.test.source?.file,
+        result.test.source?.line,
+      ]);
+      expect(located).toEqual(
+        [
+          ['skipIf true', 'skipped'],
+          ['runIf false', 'skipped'],
+          ['with reason', 'skipped'],
+          ['runIf true', 'passed'],
+          ['plain', 'passed'],
+        ].map(([title, status]) => [title, status, plain.file, plain.line - lineOf('plain') + lineOf(title!)]),
+      );
+      expect(outcome.exitCode).toBe(0);
+      project.cleanup();
+    },
+    120_000,
+  );
+
+  it(
+    'reports test.fixme tests skipped with the reason fixme, registered or from a body or hook',
+    async () => {
+      const file = `import { test } from 'e2e';
+
+test.fixme('registered', async () => {
+  throw new Error('a test.fixme(title, fn) body must never run');
+});
+
+test('conditional', async ({ app }) => {
+  await app.open();
+  test.fixme(true, 'flaky on webkit');
+  throw new Error('unreachable after a fixme');
+});
+
+test('condition false runs on', async () => {
+  test.fixme(false);
+});
+
+test('bare', async () => {
+  test.fixme();
+});
+
+test('blank reason', async () => {
+  test.fixme('   ');
+});
+
+test.describe('hooked', () => {
+  test.beforeEach(() => {
+    test.fixme('hook says not yet');
+  });
+  test('member', async () => {
+    throw new Error('unreachable after a fixme in beforeEach');
+  });
+});
+
+test.setup('sign in', { sessions: ['admin'] }, async ({ session }) => {
+  test.fixme(true, 'a setup may not skip');
+  await session.save('admin');
+});
+
+test('consumer', { session: 'admin' }, async () => {});
+`;
+      const { outcome, project } = await runProject({ 'tests/fixme.e2e.ts': file }, {});
+      const registered = resultByTitle(outcome, 'registered');
+      expect(registered.status).toBe('skipped');
+      expect(registered.skip).toEqual({ cause: 'fixme', reason: 'fixme' });
+      expect(registered.attempts).toEqual([]);
+      const conditional = resultByTitle(outcome, 'conditional');
+      expect(conditional.status).toBe('skipped');
+      expect(conditional.skip).toEqual({ cause: 'fixme', reason: 'fixme: flaky on webkit' });
+      expect(conditional.attempts[0]?.steps.map((step) => step.api)).toEqual(['app.open']);
+      expect(resultByTitle(outcome, 'condition false runs on').status).toBe('passed');
+      expect(resultByTitle(outcome, 'bare').skip).toEqual({ cause: 'fixme', reason: 'fixme' });
+      expect(resultByTitle(outcome, 'blank reason').skip).toEqual({ cause: 'fixme', reason: 'fixme' });
+      expect(resultByTitle(outcome, 'member').skip).toEqual({ cause: 'fixme', reason: 'fixme: hook says not yet' });
+      const setup = resultByTitle(outcome, 'sign in');
+      expect(setup.status).toBe('failed');
+      expect(setup.attempts[0]?.error).toMatchObject({
+        code: 'INVALID_ARGUMENT',
+        message: expect.stringContaining('test.fixme() cannot skip a setup test'),
+      });
+      expect(resultByTitle(outcome, 'consumer').skip?.cause).toBe('setup-failed');
+      assertValidReport(outcome.report);
+      expect(outcome.exitCode).toBe(1);
+      project.cleanup();
+    },
+    120_000,
+  );
+
+  it(
+    'runs one test per test.each and test.for row with the row and the fixtures, each located at its call',
+    async () => {
+      const file = `import { test } from 'e2e';
+
+test.each([{ user: 'Ada' }, { user: 'Grace' }])('signs in as $user', async ({ user }, { platform }) => {
+  if (platform !== 'fake') throw new Error('unexpected platform ' + platform);
+  if (user !== 'Ada' && user !== 'Grace') throw new Error('unexpected row ' + user);
+});
+test.each([[1, 2, 3]])('%i + %i = %i', async (a, b, sum, { platform }) => {
+  if (a + b !== sum || platform !== 'fake') throw new Error('bad arguments');
+});
+test.for([[2, 2]])('pair %i and %i', async ([a, b], { platform }) => {
+  if (a !== b || platform !== 'fake') throw new Error('bad arguments');
+});
+test.each(['left', 'right'])('fails on %s', { skip: 'not this one' }, async () => {
+  throw new Error('a skipped row must never run');
+});
+test.each([{ ok: false }])('row $ok fails', async ({ ok }) => {
+  if (!ok) throw new Error('row says fail');
+});
+test('plain', async () => {});
+`;
+      const { outcome, project } = await runProject({ 'tests/each.e2e.ts': file }, {});
+      const plain = resultByTitle(outcome, 'plain').test.source!;
+      expect(plain.file).toMatch(/tests\/each\.e2e\.ts$/);
+      const rows: Array<[string, string]> = [
+        ['signs in as Ada', 'passed'],
+        ['signs in as Grace', 'passed'],
+        ['1 + 2 = 3', 'passed'],
+        ['pair 2 and 2', 'passed'],
+        ['fails on left', 'skipped'],
+        ['fails on right', 'skipped'],
+        ['row false fails', 'failed'],
+        ['plain', 'passed'],
+      ];
+      expect(outcome.results.map((result) => result.test.title).toSorted()).toEqual(rows.map(([title]) => title).toSorted());
+      const line = (title: string): number => {
+        const result = resultByTitle(outcome, title);
+        expect([title, result.status, result.test.source?.file]).toEqual([title, rows.find(([row]) => row === title)![1], plain.file]);
+        return result.test.source!.line;
+      };
+      // Every row of one call is located at that call; the calls keep their order in the file.
+      expect(line('signs in as Grace')).toBe(line('signs in as Ada'));
+      expect(line('fails on right')).toBe(line('fails on left'));
+      const calls = ['signs in as Ada', '1 + 2 = 3', 'pair 2 and 2', 'fails on left', 'row false fails', 'plain'].map(line);
+      expect(calls).toEqual([...new Set(calls)].toSorted((a, b) => a - b));
+      expect(resultByTitle(outcome, 'fails on left').skip).toEqual({ cause: 'explicit', reason: 'not this one' });
+      expect(outcome.exitCode).toBe(1);
+      project.cleanup();
+    },
+    120_000,
+  );
+
+  it(
+    'keeps the fixme cause beside a failure that outranks the skip',
+    async () => {
+      const file = `import { test } from 'e2e';
+
+test.afterEach(() => {
+  throw new Error('teardown broke');
+});
+test('member', async () => {
+  test.fixme('not ready');
+});
+`;
+      const { outcome, project } = await runProject({ 'tests/fixme-failed.e2e.ts': file }, {});
+      const member = resultByTitle(outcome, 'member');
+      expect(member.status).toBe('failed');
+      expect(member.attempts[0]).toMatchObject({ status: 'failed', skip: { cause: 'fixme', reason: 'fixme: not ready' } });
+      assertValidReport(outcome.report);
+      project.cleanup();
+    },
+    120_000,
+  );
+
+  it(
+    'counts a serial member that marks itself fixme as executed, with the cause fixme',
+    async () => {
+      const file = `import { test } from 'e2e';
+
+test.describe('wizard', { serial: true }, () => {
+  test('step 1 is not ready', async () => {
+    test.fixme('crashes on step 1');
+  });
+  test('step 2 runs', async () => {});
+});
+`;
+      const { outcome, project } = await runProject({ 'tests/fixme-serial.e2e.ts': file }, {});
+      const step1 = resultByTitle(outcome, 'step 1 is not ready');
+      expect(step1.status).toBe('skipped');
+      expect(step1.skip).toEqual({ cause: 'fixme', reason: 'fixme: crashes on step 1' });
+      expect(resultByTitle(outcome, 'step 2 runs').status).toBe('passed');
+      expect(outcome.report.run.summary).toMatchObject({ selected: 2, executed: 2, passed: 1, skipped: 1 });
+      assertValidReport(outcome.report);
+      expect(outcome.exitCode).toBe(0);
+      project.cleanup();
+    },
+    120_000,
+  );
+
+  it(
+    'rejects test.fixme(condition) outside a test body at collection, pointing at test.fixme(title, fn)',
+    async () => {
+      const file = `import { test } from 'e2e';
+
+test.fixme(true, 'not here');
+test('never registered', async () => {});
+`;
+      const { outcome, project } = await runProject({ 'tests/fixme-outside.e2e.ts': file }, {});
+      expect(outcome.exitCode).toBe(2);
+      expect(outcome.report.run.errors.map((error) => error.code)).toEqual(['COLLECTION_ERROR']);
+      expect(outcome.report.run.errors[0]?.message).toContain(
+        'test.fixme(condition, reason) skips the running test and must be called inside a test body; to mark a test fixme at collection, register it with test.fixme(title, fn)',
+      );
+      project.cleanup();
+    },
+    120_000,
+  );
+
+  it(
     'rejects test.skip(condition) outside a test body at collection',
     async () => {
       const file = `import { test } from 'e2e';
@@ -197,7 +440,9 @@ test('never registered', async () => {});
       const { outcome, project } = await runProject({ 'tests/skip-outside.e2e.ts': file }, {});
       expect(outcome.exitCode).toBe(2);
       expect(outcome.report.run.errors.map((error) => error.code)).toEqual(['COLLECTION_ERROR']);
-      expect(outcome.report.run.errors[0]?.message).toMatch(/must be called inside a test body/);
+      expect(outcome.report.run.errors[0]?.message).toContain(
+        'test.skip(condition, reason) skips the running test and must be called inside a test body; to skip at collection, pass { skip: true } or a reason string as the test option',
+      );
       project.cleanup();
     },
     120_000,
@@ -397,6 +642,7 @@ test.describe('wizard', { serial: true }, () => {
       expect(group.status).toBe('failed');
       expect(group.attempts).toHaveLength(1);
       expect(group.attempts[0]!.error?.code).toBe('HOOK_FAILED');
+      expect(outcome.report.run.summary).toMatchObject({ selected: 2, executed: 0, skipped: 2 });
       expect(outcome.exitCode).not.toBe(0);
       project.cleanup();
     },
@@ -481,6 +727,41 @@ test('sleeps forever', { timeout: 1500 }, async ({ app }) => {
   );
 
   it(
+    'counts a serial member executed when its body ran in an earlier group attempt',
+    async () => {
+      const file = `import { appendFileSync, existsSync, readFileSync } from 'node:fs';
+import { test } from 'e2e';
+
+const log = process.env.HOOK_LOG!;
+const attempt = () => (existsSync(log) ? readFileSync(log, 'utf8').trim().split('\\n').length : 0);
+
+test.describe('wizard', { serial: true, retries: 1 }, () => {
+  test('step 1 breaks on the retry', async () => {
+    appendFileSync(log, 'attempt\\n');
+    if (attempt() === 2) throw new Error('step 1 broke');
+  });
+  test('step 2 breaks first', async () => {
+    if (attempt() === 1) throw new Error('step 2 broke');
+  });
+});
+`;
+      process.env['HOOK_LOG'] = path.join('/tmp', `e2e-serialretry-${Date.now()}.log`);
+      const { outcome, project } = await runProject({ 'tests/serialretry.e2e.ts': file }, {});
+      const members = outcome.report.run.serialGroups[0]!.attempts.map((entry) => entry.members.map((member) => member.status));
+      expect(members).toEqual([
+        ['passed', 'failed'],
+        ['failed', 'skipped'],
+      ]);
+      const step2 = resultByTitle(outcome, 'step 2 breaks first');
+      expect(step2).toMatchObject({ status: 'skipped', skip: { cause: 'serial-predecessor-failed' } });
+      // Step 2 ran in the first attempt, as an ordinary test with a failed attempt counts.
+      expect(outcome.report.run.summary).toMatchObject({ selected: 2, executed: 2, failed: 1, skipped: 1 });
+      project.cleanup();
+    },
+    120_000,
+  );
+
+  it(
     'runs serial groups as one unit with shared state and predecessor skips',
     async () => {
       const file = `import { test, expect } from 'e2e';
@@ -532,6 +813,7 @@ test.describe('wizard', { serial: true }, () => {
         'failed',
         'skipped',
       ]);
+      expect(outcome.report.run.summary).toMatchObject({ selected: 4, executed: 3, skipped: 1 });
       expect(outcome.exitCode).toBe(1);
       expect(outcome.report.run.status).toBe('failed');
       project.cleanup();
@@ -738,10 +1020,55 @@ test('never runs either', async () => { throw new Error('three'); });
       expect(invalid.report.run.errors.map((error) => [error.code, error.message])).toEqual([
         ['INVALID_CONFIG', 'maxFailures must be a positive safe integer, got 0'],
       ]);
+      for (const [shard, message] of [
+        [{ index: 1.5, total: 2 }, 'shard.index must be an integer from 1 through 2'],
+        [{ index: 3, total: 2 }, 'shard.index must be an integer from 1 through 2'],
+        [{ index: 1, total: 0 }, 'shard.total must be a positive safe integer, got 0'],
+      ] as const) {
+        const badShard = await runExisting(project, { runOptions: { shard } });
+        expect(badShard.exitCode).toBe(2);
+        expect(badShard.report.run.errors.map((error) => [error.code, error.message])).toEqual([['INVALID_CONFIG', message]]);
+      }
       project.cleanup();
     },
     120_000,
   );
+
+  it('rejects incomplete SDK shards before startup and accepts boundary shards', async () => {
+    const project = createProject({
+      'e2e.config.ts': workerFakeConfigSource(1),
+      'tests/shard.e2e.ts': `import { test } from 'e2e';
+test('selected', async () => {});
+`,
+    });
+    try {
+      for (const [field, message] of [
+        ['index', 'shard.index is required'],
+        ['total', 'shard.total is required'],
+      ] as const) {
+        // Runtime callers can supply partial objects despite the SDK type.
+        const shard = { index: 1, total: 1 };
+        Reflect.deleteProperty(shard, field);
+        const events: string[] = [];
+        const outcome = await runExisting(project, { runOptions: { shard, passWithNoTests: true, onEvent: (event) => { events.push(event.type); } } });
+        expect(outcome.exitCode).toBe(2);
+        expect(outcome.report.run.errors.map((error) => [error.code, error.message])).toEqual([['INVALID_CONFIG', message]]);
+        expect(events).not.toContain('collected');
+        await expect(listExisting(project, { shard })).rejects.toMatchObject({ code: 'INVALID_CONFIG', message });
+      }
+      const zeroIndex = await runExisting(project, { runOptions: { shard: { index: 0, total: 1 } } });
+      expect(zeroIndex.exitCode).toBe(2);
+      expect(zeroIndex.report.run.errors.map((error) => error.code)).toEqual(['INVALID_CONFIG']);
+      await expect(listExisting(project, { shard: { index: 0, total: 1 } })).rejects.toMatchObject({ code: 'INVALID_CONFIG' });
+      for (const shard of [{ index: 1, total: 1 }, { index: 1, total: 2 }, { index: 2, total: 2 }]) {
+        const outcome = await runExisting(project, { runOptions: { shard, passWithNoTests: true } });
+        expect(outcome.exitCode).toBe(0);
+        await expect(listExisting(project, { shard, passWithNoTests: true })).resolves.toBeDefined();
+      }
+    } finally {
+      project.cleanup();
+    }
+  }, 120_000);
 
   it(
     'stops at --max-failures inside a serial group and reports each member once',
@@ -759,7 +1086,7 @@ test('after the group too', async () => {});
       };
       let planned = 0;
       const { outcome, project } = await runProject(files, {
-        runOptions: { maxFailures: 1, onEvent: (event) => { if (event.type === 'plan') planned = event.total; } },
+        runOptions: { maxFailures: 1, onEvent: (event) => { if (event.type === 'collected') planned = event.total; } },
       });
       expect(outcome.exitCode).toBe(1);
       expect(planned).toBe(5);
@@ -774,6 +1101,79 @@ test('after the group too', async () => {});
       expect(outcome.report.run.summary.discovered).toBe(planned);
       expect(new Set(outcome.report.run.results.map((result) => result.id)).size).toBe(planned);
       assertValidReport(outcome.report);
+      project.cleanup();
+    },
+    120_000,
+  );
+
+  it(
+    'stops at maxDuration: the running test is interrupted, the rest skipped, RUN_TIMEOUT recorded, exit 1, and --last-failed runs them next',
+    async () => {
+      const sleeping = `import { test } from 'e2e';
+test('sleeps past the limit', async () => {
+  await new Promise((resolve) => setTimeout(resolve, 60_000));
+});
+`;
+      const project = createProject({
+        'tests/first.e2e.ts': sleeping,
+        'tests/second.e2e.ts': `import { test } from 'e2e';
+test('never started', async () => {});
+test('never started either', async () => {});
+`,
+        'e2e.config.ts': workerFakeConfigSource(1, '\n  maxDuration: 600_000,'),
+      });
+      const startedAt = Date.now();
+      // The flag's value wins over the config's ten minutes.
+      const stopped = await runExistingWithConfigFile(project, { runOptions: { maxDuration: 2_000 } });
+      expect(Date.now() - startedAt).toBeLessThan(60_000);
+      expect(stopped.exitCode).toBe(1);
+      expect(stopped.status).toBe('failed');
+      expect(stopped.report.run.summary).toMatchObject({ selected: 3, passed: 0, failed: 0, interrupted: 1, skipped: 2 });
+      expect(resultByTitle(stopped, 'sleeps past the limit').status).toBe('interrupted');
+      expect(resultByTitle(stopped, 'sleeps past the limit').attempts.at(-1)?.error?.message).toBe(
+        'run interrupted in phase body: run stopped at its time limit of 2000 ms (--max-duration)',
+      );
+      for (const title of ['never started', 'never started either']) {
+        expect(resultByTitle(stopped, title).skip).toEqual({ cause: 'time-limit', reason: 'run stopped at its time limit of 2000 ms (--max-duration)' });
+      }
+      expect(stopped.report.run.errors.map((error) => [error.code, error.category])).toEqual([['RUN_TIMEOUT', 'test']]);
+      assertValidReport(stopped.report);
+
+      // The config's own maxDuration stops the run with no flag.
+      writeFileSync(path.join(project.dir, 'e2e.config.ts'), workerFakeConfigSource(1, '\n  maxDuration: 2_000,'));
+      const configStopped = await runExistingWithConfigFile(project, {});
+      expect(configStopped.exitCode).toBe(1);
+      expect(configStopped.report.run.errors.map((error) => [error.code, error.message])).toEqual([
+        ['RUN_TIMEOUT', 'run stopped at its time limit of 2000 ms (maxDuration): the running tests end as interrupted, the rest are skipped'],
+      ]);
+      expect(resultByTitle(configStopped, 'sleeps past the limit').status).toBe('interrupted');
+      expect(resultByTitle(configStopped, 'sleeps past the limit').attempts.at(-1)?.error?.message).toBe(
+        'run interrupted in phase body: run stopped at its time limit of 2000 ms (maxDuration)',
+      );
+      for (const title of ['never started', 'never started either']) {
+        expect(resultByTitle(configStopped, title).skip?.cause).toBe('time-limit');
+      }
+
+      writeFileSync(path.join(project.dir, 'tests', 'first.e2e.ts'), sleeping.replace('setTimeout(resolve, 60_000)', 'setTimeout(resolve, 0)'));
+      const rerun = await runExistingWithConfigFile(project, { runOptions: { lastFailed: true } });
+      expect(rerun.exitCode).toBe(0);
+      const rerunRows = rerun.results.map((result) => [result.test.title, result.selected, result.status] as const);
+      expect(rerunRows.toSorted(([a], [b]) => a.localeCompare(b))).toEqual([
+        ['never started', true, 'passed'],
+        ['never started either', true, 'passed'],
+        ['sleeps past the limit', true, 'passed'],
+      ]);
+
+      const invalid = await runExistingWithConfigFile(project, { runOptions: { maxDuration: 0 } });
+      expect(invalid.exitCode).toBe(2);
+      expect(invalid.report.run.errors.map((error) => [error.code, error.message])).toEqual([
+        ['INVALID_CONFIG', 'maxDuration must be a positive safe integer of milliseconds, got 0'],
+      ]);
+      const tooLong = await runExistingWithConfigFile(project, { runOptions: { maxDuration: 2 ** 31 } });
+      expect(tooLong.exitCode).toBe(2);
+      expect(tooLong.report.run.errors.map((error) => [error.code, error.message])).toEqual([
+        ['INVALID_CONFIG', 'maxDuration must be at most 2147483647 milliseconds, got 2147483648'],
+      ]);
       project.cleanup();
     },
     120_000,
@@ -801,7 +1201,7 @@ test('never started either', async () => {});
         runOptions: {
           interruptSignal: controller.signal,
           onEvent: (event) => {
-            if (event.type === 'plan') planned = event.total;
+            if (event.type === 'collected') planned = event.total;
             if (event.type === 'test-started') controller.abort();
           },
         },

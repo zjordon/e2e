@@ -1,5 +1,6 @@
 /** Controls the tree cannot name or tell apart: unnamed fields, repeated buttons, moving twins. */
 
+import { randomInt } from 'node:crypto';
 import { constant, type PageRenderer } from './page.ts';
 
 /**
@@ -44,9 +45,10 @@ const UNANCHORED_PAGE = `<!doctype html>
  * does not.
  *
  * The widget appended at body level is what a chat bubble, a consent frame, or a
- * React portal does, and it shifts every nth-child index under body.
+ * React portal does, and it shifts every nth-child index under body. `?still=1`
+ * leaves it out, for a bare point that would miss a row the widget moved.
  */
-function renderRepeats(reverse: boolean): string {
+function renderRepeats(reverse: boolean, widget: boolean): string {
   const offers = reverse ? ['C', 'B', 'A'] : ['A', 'B', 'C'];
   const rows = offers
     .map(
@@ -67,11 +69,45 @@ ${rows}
     function pick(offer) {
       document.getElementById('picked').textContent = offer;
     }
-    setTimeout(() => {
+${widget ? `    setTimeout(() => {
       const widget = document.createElement('div');
       widget.textContent = 'Chat with us';
       document.body.prepend(widget);
-    }, 150);
+    }, 150);` : ''}
+  </script>
+</body>
+</html>`;
+}
+
+/**
+ * Six one-digit boxes (or `parts` boxes that split the code evenly, named
+ * "Part n"), marked as a one-time code unless `marked` is false, and the
+ * code the app issued for this load, under an "Enter the 6-digit code" line
+ * when `lengthHint` is set. The status reads the verdict
+ * once every box holds a digit, so a replay that typed another load's code
+ * shows as it would to a user.
+ */
+function renderOneTimeCode(code: string, marked = true, parts = 6, lengthHint = false): string {
+  const purpose = marked ? ' autocomplete="one-time-code"' : '';
+  const label = parts === 6 ? 'Digit' : 'Part';
+  const boxes = Array.from({ length: parts }, (_, index) => index + 1)
+    .map((n) => `<input aria-label="${label} ${String(n)}" inputmode="numeric" maxlength="${String(6 / parts)}"${purpose} oninput="check()" />`)
+    .join('\n    ');
+  return `<!doctype html>
+<html>
+<head><title>Confirm</title></head>
+<body>
+  <p>Your code is ${code}</p>
+${lengthHint ? '  <p>Enter the 6-digit code</p>\n' : ''}  <div role="group" aria-label="Code">
+    ${boxes}
+  </div>
+  <output role="status" aria-label="Verdict">waiting</output>
+  <script>
+    function check() {
+      const typed = [...document.querySelectorAll('input')].map((input) => input.value).join('');
+      if (typed.length < 6) return;
+      document.querySelector('output').textContent = typed === '${code}' ? 'Code verified' : 'Incorrect code';
+    }
   </script>
 </body>
 </html>`;
@@ -126,6 +162,61 @@ ${rows}
 }
 
 export const FORM_PAGES: Record<string, PageRenderer> = {
+  // A session's test lines: a sign-in form a role and name reaches, a button
+  // repeated per row that only its row tells apart, twins in plain divs only
+  // their order tells apart, a shadow root's twin that observe lists before a
+  // light one the locator engine lists first, and an icon button only its
+  // test id names. The summary says what a replay of the lines did.
+  '/test-lines': constant(`<!doctype html>
+<html>
+<head><title>Test lines</title></head>
+<body>
+  <h1>Test lines</h1>
+  <form onsubmit="event.preventDefault(); summarize()">
+    <label for="tl-user">Username</label>
+    <input id="tl-user" autocomplete="username" />
+    <label for="tl-password">Password</label>
+    <input id="tl-password" type="password" autocomplete="current-password" />
+    <label for="tl-plan">Plan</label>
+    <select id="tl-plan"><option>Free</option><option>Pro</option></select>
+    <label><input id="tl-terms" type="checkbox" /> Accept terms</label>
+    <button type="submit">Sign in</button>
+  </form>
+  <ul>
+    <li><span>Offer A</span> <button onclick="state.offer = 'A'">Reserve</button></li>
+    <li><span>Offer B</span> <button onclick="state.offer = 'B'">Reserve</button></li>
+  </ul>
+  <tl-keep></tl-keep>
+  <div><button onclick="state.kept = 'light'">Keep</button></div>
+  <div><span>Row one</span> <button onclick="state.picked = 1">Pick</button></div>
+  <div><span>Row two</span> <button onclick="state.picked = 2">Pick</button></div>
+  <button data-testid="star" onclick="state.starred = true"><svg aria-hidden="true" width="16" height="16"><circle cx="8" cy="8" r="6"></circle></svg></button>
+  <output id="tl-summary" role="status" aria-label="Summary">empty</output>
+  <script>
+    const state = { offer: 'none', kept: 'none', picked: 0, starred: false };
+    customElements.define('tl-keep', class extends HTMLElement {
+      connectedCallback() {
+        const root = this.attachShadow({ mode: 'open' });
+        root.innerHTML = '<div><button>Keep</button></div>';
+        root.querySelector('button').addEventListener('click', () => { state.kept = 'shadow'; });
+      }
+    });
+    function summarize() {
+      const field = (id) => document.getElementById(id);
+      field('tl-summary').textContent = [
+        'user=' + field('tl-user').value,
+        'password=' + (field('tl-password').value === '' ? 'empty' : 'set'),
+        'plan=' + field('tl-plan').value,
+        'terms=' + field('tl-terms').checked,
+        'offer=' + state.offer,
+        'kept=' + state.kept,
+        'picked=' + state.picked,
+        'starred=' + state.starred,
+      ].join(' ');
+    }
+  </script>
+</body>
+</html>`),
   // Clearing a field is a typed value too: the status reads `cleared` only
   // once the input emptied after holding text.
   '/clear-field': constant(`<!doctype html>
@@ -264,7 +355,21 @@ export const FORM_PAGES: Record<string, PageRenderer> = {
   </script>
 </body>
 </html>`),
+  // A one-time code split over one box per digit, as sign-in and checkout
+  // pages ask for it: the page issues a new code on every load, so a run
+  // that typed the last load's code reads "Incorrect code".
+  '/one-time-code': () => renderOneTimeCode(String(randomInt(1_000_000)).padStart(6, '0')),
+  // The same boxes with no declared purpose: nothing marks the code they take.
+  // `?parts=2` splits the code three and three; `?code=` fixes it, as a test
+  // environment that issues a known code does; `?label=1` adds a "6-digit"
+  // label, a digit of its own that a code may share.
+  '/one-time-code-plain': (_state, url) => {
+    const fixed = url.searchParams.get('code');
+    const code = fixed !== null && /^\d{6}$/.test(fixed) ? fixed : String(randomInt(1_000_000)).padStart(6, '0');
+    return renderOneTimeCode(code, false, url.searchParams.get('parts') === '2' ? 2 : 6, url.searchParams.get('label') === '1');
+  },
   '/unanchored': constant(UNANCHORED_PAGE),
-  '/repeats': (_state, url) => renderRepeats(url.searchParams.get('reverse') === '1' || url.searchParams.get('variant') === 'b'),
+  '/repeats': (_state, url) =>
+    renderRepeats(url.searchParams.get('reverse') === '1' || url.searchParams.get('variant') === 'b', url.searchParams.get('still') !== '1'),
   '/twins-form': (_state, url) => renderTwinsForm(url.searchParams.get('variant')),
 };

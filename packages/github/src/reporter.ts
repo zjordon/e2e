@@ -2,9 +2,8 @@ import { createHash } from 'node:crypto';
 import { existsSync } from 'node:fs';
 import { appendFile, readFile } from 'node:fs/promises';
 import path from 'node:path';
-import { renderMarkdownReport, type FinishedRun, type MarkdownReportOptions, type Reporter, type ReporterSummary } from 'e2e';
+import { foldLastRun, renderMarkdownReport, type FinishedRun, type MarkdownReportOptions, type Reporter, type ReporterSummary } from 'e2e';
 import { detectActions, type ActionsContext, type ActionsDeps } from './actions.ts';
-import { foldLastRun } from './merge.ts';
 import { upsertComment } from './post.ts';
 
 const SUMMARY_LABEL = 'GitHub';
@@ -86,13 +85,17 @@ function markerField(value: string): string {
 /**
  * The marker one job's comment carries, so two workflows or jobs each keep
  * their own. Every field is cut the same way on every run, so a rerun
- * derives the same marker and finds its comment.
+ * derives the same marker and finds its comment. An `e2e explore` run is
+ * its own kind: in a job that runs the tests and then explores, each keeps
+ * its comment. A test run adds no kind, so its comments posted before
+ * explore had one are still found.
  */
 function commentMarker(run: FinishedRun, context: ActionsContext, key: string | undefined): string {
   const fields: Record<string, string | undefined> = {
     project: run.report.run.project.id,
     workflow: context.workflow,
     job: context.job,
+    kind: run.report.run.explore === undefined ? undefined : 'explore',
     key,
   };
   const parts = Object.entries(fields).flatMap(([name, value]) =>
@@ -173,7 +176,7 @@ export async function reportRun(
   if (context === undefined) return [{ label: SUMMARY_LABEL, text: 'not posted: not running on GitHub Actions' }];
 
   // One page for both places; the comment carries the marker a rerun finds it by.
-  // A rerun over the failed tests is folded into the run it selected from, so
+  // A rerun over the failed tests is folded into the runs it selected from, so
   // the page keeps the whole suite. Evidence links land on the run page's
   // Artifacts section, where the job's upload-artifact step put the files;
   // the page names each file's path inside it.

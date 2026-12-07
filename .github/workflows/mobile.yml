@@ -19,9 +19,10 @@ name: mobile
 # recordings committed under .e2e/cache and calls the model for a step with
 # none, so on a pull request it runs for this repository's branches only,
 # and not for Dependabot's, whose runs get no secrets either. Android runs
-# it with `--strict-cache`, the way benchmark.yml runs the web one: a
-# committed recording that no longer replays fails the job as REPLAY_STALE
-# instead of spending model calls on every run. iOS replays leniently until
+# it with `--strict-cache`, the way benchmark.yml runs the web one: an
+# agent.act replays its committed recording or fails the job, and never
+# calls the model. The scenarios tagged `live` cannot replay whole, so a
+# second pass runs them with the model. iOS replays leniently until
 # the three scenarios the README names replay on a simulator.
 # The merge queue runs with this repository's secrets, so it runs the agentic
 # suite for every pull request. Both platforms' entries are recorded on a Mac
@@ -45,6 +46,12 @@ name: mobile
 # plans: a suite that cannot run is left out instead of booting a device for
 # nothing.
 on:
+  workflow_call:
+    inputs:
+      agent-device-version:
+        description: Exact driver version for compatibility runs
+        type: string
+        default: ''
   pull_request:
   merge_group:
   push:
@@ -69,7 +76,7 @@ permissions:
   actions: write
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
+  group: ${{ github.workflow }}-mobile-${{ github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
@@ -79,7 +86,7 @@ jobs:
   # workflow-level `paths:` filter); a manual dispatch always gets them. A
   # push to main gets the cache warm-up instead, on the same filter.
   changes:
-    runs-on: blacksmith-4vcpu-ubuntu-2404
+    runs-on: ubuntu-24.04
     timeout-minutes: 5
     outputs:
       suites: ${{ steps.plan.outputs.suites }}
@@ -91,14 +98,14 @@ jobs:
       # before it, which the action fetches itself.
       - uses: dorny/paths-filter@ceb8a2b8f2d89434be7ff52d3de7ec3738c5cc9d # v4.0.3
         id: filter
-        if: ${{ github.event_name != 'workflow_dispatch' }}
+        if: ${{ github.event_name != 'workflow_dispatch' && inputs.agent-device-version == '' }}
         with:
           filters: .github/filters.yml
           predicate-quantifier: some-with-excludes
       - name: Plan
         id: plan
         env:
-          EVENT: ${{ github.event_name }}
+          EVENT: ${{ inputs.agent-device-version != '' && 'workflow_dispatch' || github.event_name }}
           MOBILE: ${{ steps.filter.outputs.mobile }}
           # Dependabot's pull requests come from this repository but run with
           # Dependabot's secrets, which hold no model key: the agentic suite
@@ -138,12 +145,13 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: pnpm/action-setup@9fd676a19091d4595eefd76e4bd31c97133911f1 # v4.2.0
-      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+      - uses: ./.github/actions/node
         with:
           node-version: 26
           cache: pnpm
-      - run: pnpm install --frozen-lockfile
-        working-directory: .
+      - uses: ./.github/actions/workspace-install
+        with:
+          agent-device-version: ${{ inputs.agent-device-version }}
       - name: Build
         run: pnpm run build
         working-directory: .
@@ -156,12 +164,15 @@ jobs:
         uses: ./.github/actions/expo-app
         with:
           platform: ios
-      # agent-device compiles its XCUITest runner on first use; keep it between runs.
+      # agent-device compiles its XCUITest runner on first use; keep it between
+      # runs. Only the build: the rest of ~/.agent-device is the state of the
+      # daemon that ran (its pid, lock, sessions, device claims), and a job
+      # that restores it starts against a daemon record from another machine.
       - name: Restore the agent-device runner
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
-          path: ~/.agent-device
-          key: agent-device-${{ runner.os }}-${{ hashFiles('packages/mobile/package.json') }}
+          path: ~/.agent-device/apple-runner/derived
+          key: agent-device-runner-${{ inputs.agent-device-version }}-${{ runner.os }}-${{ hashFiles('packages/mobile/package.json') }}
       # `bootstatus -b` boots a device when it is not up yet and waits for it.
       # Two simulators, the picked one and a clone of it, so the run drives
       # two workers (e2e.config.ts reads the comma-separated UDIDs). The
@@ -207,7 +218,7 @@ jobs:
       - name: Run the suite
         env:
           AI_GATEWAY_API_KEY: ${{ secrets.AI_GATEWAY_API_KEY }}
-          GITHUB_TOKEN: ${{ github.token }}
+          GITHUB_TOKEN: ${{ inputs.agent-device-version == '' && github.token || '' }}
           E2E_MOBILE_BENCHMARK_IOS_APP: ${{ steps.app.outputs.app-path }}
           E2E_MOBILE_BENCHMARK_COMMENT: ios${{ matrix.suite == 'agentic' && ' agent' || '' }}
           E2E_RUN: node node_modules/e2e/dist/cli/bin.js run --target ios-simulator ${{ matrix.suite == 'agentic' && '--config e2e.agent.config.ts --output .e2e/agent' || '' }}
@@ -229,23 +240,25 @@ jobs:
       - name: Upload report
         if: ${{ !cancelled() }}
         continue-on-error: true
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: mobile-benchmark-ios-${{ matrix.suite }}-report
           path: &report-paths |
             apps/mobile-benchmark/.e2e/report.json
             apps/mobile-benchmark/.e2e/agent/report.json
+            apps/mobile-benchmark/.e2e/agent-live/report.json
           if-no-files-found: warn
           retention-days: 7
       - name: Upload artifacts
         if: ${{ failure() }}
         continue-on-error: true
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: mobile-benchmark-ios-${{ matrix.suite }}
           path: &artifact-paths |
             apps/mobile-benchmark/.e2e/results
             apps/mobile-benchmark/.e2e/agent/results
+            apps/mobile-benchmark/.e2e/agent-live/results
           if-no-files-found: warn
           retention-days: 7
 
@@ -255,8 +268,8 @@ jobs:
     name: android ${{ matrix.suite }}
     needs: changes
     if: ${{ needs.changes.outputs.suites != '[]' }}
-    # x64 Blacksmith runners expose KVM, which the emulator needs.
-    runs-on: blacksmith-4vcpu-ubuntu-2404
+    # GitHub-hosted x64 Linux runners expose KVM, which the emulator needs.
+    runs-on: ubuntu-24.04
     timeout-minutes: 60
     strategy:
       fail-fast: false
@@ -265,11 +278,11 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: pnpm/action-setup@9fd676a19091d4595eefd76e4bd31c97133911f1 # v4.2.0
-      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+      - uses: ./.github/actions/node
         with:
           node-version: 26
           cache: pnpm
-      - uses: actions/setup-java@de7274f081f381c8f8158605e0321c36c376e2e6 # v6.0.1
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
         with:
           distribution: temurin
           java-version: 17
@@ -278,7 +291,9 @@ jobs:
           echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
           sudo udevadm control --reload-rules
           sudo udevadm trigger --name-match=kvm
-      - run: pnpm install --frozen-lockfile
+      - uses: ./.github/actions/workspace-install
+        with:
+          agent-device-version: ${{ inputs.agent-device-version }}
       - name: Build
         run: pnpm run build
       - name: Expo app
@@ -289,8 +304,10 @@ jobs:
           gradle-cache-read-only: ${{ env.SAME_REPO != 'true' }}
       # The emulator lives for this step only (the action terminates it when
       # the step ends) and runs each `script` line in its own shell, so the
-      # suite and its second pass over the failed tests are one line. Same
-      # rerun as the iOS job.
+      # suite and its second pass over the failed tests are one line.
+      # The deterministic lock test needs Swipe rather than a new AVD's None.
+      # Enabling Swipe can show keyguard after the runner's boot unlock.
+      # Preparation dismisses it and verifies readiness before either suite.
       - name: Run the suite
         uses: reactivecircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d # v2.38.0
         with:
@@ -298,16 +315,22 @@ jobs:
           arch: x86_64
           target: google_apis
           profile: pixel_7
+          emulator-port: 5554
           emulator-options: -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim -no-metrics
           disable-animations: true
           working-directory: apps/mobile-benchmark
-          script: $E2E_RUN || $E2E_RUN --last-failed
+          script: |
+            node ../../.github/scripts/prepare-android-emulator.mjs "${{ matrix.suite }}" emulator-5554
+            $E2E_RUN || $E2E_RUN --last-failed
+            E2E_MOBILE_BENCHMARK_COMMENT="android agent live" $E2E_LIVE_RUN || E2E_MOBILE_BENCHMARK_COMMENT="android agent live" $E2E_LIVE_RUN --last-failed
         env:
           AI_GATEWAY_API_KEY: ${{ secrets.AI_GATEWAY_API_KEY }}
-          GITHUB_TOKEN: ${{ github.token }}
+          GITHUB_TOKEN: ${{ inputs.agent-device-version == '' && github.token || '' }}
           E2E_MOBILE_BENCHMARK_ANDROID_APP: ${{ steps.app.outputs.app-path }}
           E2E_MOBILE_BENCHMARK_COMMENT: android${{ matrix.suite == 'agentic' && ' agent' || '' }}
-          E2E_RUN: node node_modules/e2e/dist/cli/bin.js run --target android-emulator ${{ matrix.suite == 'agentic' && '--config e2e.agent.config.ts --output .e2e/agent --strict-cache' || '' }}
+          E2E_RUN: node node_modules/e2e/dist/cli/bin.js run --target android-emulator ${{ matrix.suite == 'agentic' && '--config e2e.agent.config.ts --output .e2e/agent --strict-cache --exclude-tag live' || '' }}
+          # The agentic suite's second pass; `true` for the deterministic one, which has none.
+          E2E_LIVE_RUN: ${{ matrix.suite == 'agentic' && 'node node_modules/e2e/dist/cli/bin.js run --target android-emulator --config e2e.agent.config.ts --output .e2e/agent-live --tag live' || 'true' }}
       - name: Failure screens
         if: ${{ failure() }}
         working-directory: apps/mobile-benchmark
@@ -315,7 +338,7 @@ jobs:
       - name: Upload report
         if: ${{ !cancelled() }}
         continue-on-error: true
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: mobile-benchmark-android-${{ matrix.suite }}-report
           path: *report-paths
@@ -324,7 +347,7 @@ jobs:
       - name: Upload artifacts
         if: ${{ failure() }}
         continue-on-error: true
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: mobile-benchmark-android-${{ matrix.suite }}
           path: *artifact-paths
@@ -347,20 +370,22 @@ jobs:
           - platform: ios
             runs-on: blacksmith-6vcpu-macos-26
           - platform: android
-            runs-on: blacksmith-4vcpu-ubuntu-2404
+            runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: pnpm/action-setup@9fd676a19091d4595eefd76e4bd31c97133911f1 # v4.2.0
-      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+      - uses: ./.github/actions/node
         with:
           node-version: 26
           cache: pnpm
-      - uses: actions/setup-java@de7274f081f381c8f8158605e0321c36c376e2e6 # v6.0.1
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
         if: ${{ matrix.platform == 'android' }}
         with:
           distribution: temurin
           java-version: 17
-      - run: pnpm install --frozen-lockfile
+      - uses: ./.github/actions/workspace-install
+        with:
+          agent-device-version: ${{ inputs.agent-device-version }}
       - name: Expo app
         uses: ./.github/actions/expo-app
         with:
@@ -373,7 +398,7 @@ jobs:
     name: mobile gate
     needs: [changes, ios, android, warm]
     if: ${{ always() }}
-    runs-on: blacksmith-4vcpu-ubuntu-2404
+    runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
       - name: Require every job to pass or skip

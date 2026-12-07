@@ -6,9 +6,11 @@
 
 import { stripVTControlCharacters } from 'node:util';
 import picocolors from 'picocolors';
-import { sanitizeText, truncateUtf8 } from '../internal/errors.ts';
-import type { ResultStatus } from '../run/records.ts';
-import type { StepModelInfo, StepRecord } from '../run/steps.ts';
+import type { CacheWrite } from '@e2e-dev/core/lib/cache/context';
+import { sanitizeText, truncateUtf8 } from '@e2e-dev/core/lib/internal/errors';
+import { redactError } from '@e2e-dev/core/lib/run/secrecy';
+import type { ResultStatus } from '@e2e-dev/core/lib/run/records';
+import type { StepModelInfo, StepRecord } from '@e2e-dev/core/lib/run/steps';
 
 /** A picocolors instance; the reporter decides whether it emits color. */
 export type Colors = ReturnType<typeof picocolors.createColors>;
@@ -17,6 +19,15 @@ export type Colors = ReturnType<typeof picocolors.createColors>;
 export const F_POINTER = '❯';
 export const F_CHECK = '✓';
 export const F_CROSS = '×';
+
+/**
+ * A step's call under the session it ran on when that is not the test's
+ * own, `launch-1 › locator.tap`: how the terminal and the trace page list
+ * such a step. `actor` and `call` come already escaped for the format.
+ */
+export function withActor(actor: string | undefined, call: string): string {
+  return actor === undefined ? call : `${actor} › ${call}`;
+}
 
 /** Every untrusted field is capped here before it reaches the terminal. */
 const MAX_FIELD_BYTES = 8192;
@@ -34,6 +45,15 @@ export function bounded(text: string): string {
 }
 
 /**
+ * A failure for stderr, `CODE: message`: how the CLI prints what
+ * stopped a command before its run, and how the runner prints a run error
+ * when no list reporter shows it.
+ */
+export function failureLine(error: { readonly code: string; readonly message: string }): string {
+  return `${bounded(error.code)}: ${bounded(redactError(error.message))}\n`;
+}
+
+/**
  * Clips to `max` code points with an ellipsis; untouched when it fits. For
  * text measured in characters (a markdown cell); a terminal row budget is
  * `fitColumns`.
@@ -45,12 +65,13 @@ export function ellipsize(text: string, max: number): string {
 
 /** The terminal width; a pty without a size reports 0, which counts as unknown. */
 export function terminalColumns(): number {
-  return process.stdout.columns || 80;
+  // stderr's when stdout is not a terminal: `list` beside `json` paints there.
+  return process.stdout.columns || process.stderr.columns || 80;
 }
 
 /** The terminal height; a pty without a size reports 0, which counts as unknown. */
 export function terminalRows(): number {
-  return process.stdout.rows || 40;
+  return process.stdout.rows || process.stderr.rows || 40;
 }
 
 /** vitest's duration format: whole milliseconds under a second, two decimals above. */
@@ -85,7 +106,8 @@ export function formatClock(date: Date): string {
 /** Compact token count: plain under a thousand, `12.4k`, then `4.2M`. */
 export function formatTokens(count: number): string {
   if (count < 1_000) return `${count}`;
-  if (count < 1_000_000) return `${(count / 1_000).toFixed(1)}k`;
+  const hundreds = Math.round(count / 100);
+  if (hundreds < 10_000) return `${(hundreds / 10).toFixed(1)}k`;
   return `${(count / 1_000_000).toFixed(1)}M`;
 }
 
@@ -133,6 +155,16 @@ export function emptyCounters(): Counters {
 export function statusBucket(status: ResultStatus): 'passed' | 'failed' | 'interrupted' | 'flaky' | 'skipped' {
   return status === 'timed-out' ? 'failed' : status;
 }
+
+/** A result status, or a filter step's outcome, as a line of text says it: `timed out` for `timed-out`. */
+export const STATUS_WORD: Record<ResultStatus, string> = {
+  passed: 'passed',
+  flaky: 'flaky',
+  failed: 'failed',
+  'timed-out': 'timed out',
+  interrupted: 'interrupted',
+  skipped: 'skipped',
+};
 
 /** Counts results by bucket; `total` is the number of items. */
 export function tally(items: readonly { readonly status: ResultStatus }[]): Counters {
@@ -233,23 +265,34 @@ export function usageText(usage: AiUsage): string | undefined {
 
 /**
  * How the trace cache handled a run's agent steps, by step: replayed whole
- * with no model turn, replayed in part before the model took over, or missed.
+ * with no model turn, replayed in part before the model took over, or missed;
+ * and the steps of passing tests whose recording was not saved.
  * A run with the cache off records no cache detail and tallies nothing.
  */
 export interface CacheTally {
   replayed: number;
   handedOff: number;
   missed: number;
+  notSaved: number;
+}
+
+/** The `step.cache.write` outcomes where the step's recording was not written. */
+const NOT_SAVED: ReadonlySet<CacheWrite> = new Set(['unconfirmed', 'no-change', 'not-written']);
+
+/** The steps whose recording was not saved. */
+export function notSavedCount(steps: readonly StepRecord[]): number {
+  return steps.filter((step) => step.cache?.write !== undefined && NOT_SAVED.has(step.cache.write)).length;
 }
 
 export function emptyCacheTally(): CacheTally {
-  return { replayed: 0, handedOff: 0, missed: 0 };
+  return { replayed: 0, handedOff: 0, missed: 0, notSaved: 0 };
 }
 
 export function addCacheTally(into: CacheTally, counts: CacheTally): void {
   into.replayed += counts.replayed;
   into.handedOff += counts.handedOff;
   into.missed += counts.missed;
+  into.notSaved += counts.notSaved;
 }
 
 /** The trace cache's part in several step lists, by step. */
@@ -276,14 +319,15 @@ export function stepsCacheTally(stepLists: readonly (readonly StepRecord[])[]): 
 }
 
 /**
- * `9 replayed · 2 handed off · 4 missed`, zero counts left out, or undefined
- * when no step went through the trace cache.
+ * `9 replayed · 2 handed off · 4 missed · 1 not saved`, zero counts left
+ * out, or undefined when no step went through the trace cache.
  */
 export function cacheText(pc: Colors, counts: CacheTally): string | undefined {
   const parts = [
     counts.replayed > 0 ? pc.green(`${counts.replayed} replayed`) : undefined,
     counts.handedOff > 0 ? pc.yellow(`${counts.handedOff} handed off`) : undefined,
     counts.missed > 0 ? `${counts.missed} missed` : undefined,
+    counts.notSaved > 0 ? pc.yellow(`${counts.notSaved} not saved`) : undefined,
   ].filter((part) => part !== undefined);
   return parts.length === 0 ? undefined : parts.join(pc.dim(' · '));
 }
@@ -323,7 +367,7 @@ export function stepsModelTally(stepLists: readonly (readonly StepRecord[])[]): 
 /**
  * The models that answered, most calls first: one model by its label alone,
  * since the row's call total is its count, several as
- * `gateway/openai/gpt-5.6-luna (22 calls) · typesafe-ai/jev (1 call)`;
+ * `gateway/openai/gpt-6-luna-fast (22 calls) · typesafe-ai/jev (1 call)`;
  * undefined when no step reported a model.
  */
 export function modelsText(counts: ModelTally): string | undefined {
@@ -491,4 +535,21 @@ export function fitColumns(text: string, columns: number): string {
  */
 export function repeatSuffix(repeat: number | undefined): string {
   return repeat === undefined || repeat === 0 ? '' : ` (repeat #${repeat})`;
+}
+
+/** A commit as the notices and the markdown page name it: its first seven characters. */
+export function shortCommit(commit: string): string {
+  return commit.slice(0, 7);
+}
+
+/**
+ * What one test filter decided of the tests it was given: `kept 7 of 42
+ * tests, left out 35`, `kept all 42 tests`, or `left out all 42 tests`. The
+ * run's notice and the markdown page say it the same way.
+ */
+export function filterDecision(candidates: number, excluded: number): string {
+  const tests = `${candidates} test${candidates === 1 ? '' : 's'}`;
+  if (excluded === 0) return `kept all ${tests}`;
+  if (excluded === candidates) return `left out all ${tests}`;
+  return `kept ${candidates - excluded} of ${tests}, left out ${excluded}`;
 }

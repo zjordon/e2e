@@ -1,0 +1,2566 @@
+{
+  "$schema": "./examples.schema.json",
+  "tags": {
+    "framework": [
+      {
+        "id": "vite",
+        "label": "Vite"
+      },
+      {
+        "id": "react",
+        "label": "React"
+      },
+      {
+        "id": "nextjs",
+        "label": "Next.js"
+      },
+      {
+        "id": "astro",
+        "label": "Astro"
+      },
+      {
+        "id": "angular",
+        "label": "Angular"
+      },
+      {
+        "id": "tanstack-start",
+        "label": "TanStack Start"
+      },
+      {
+        "id": "vue",
+        "label": "Vue"
+      },
+      {
+        "id": "nuxt",
+        "label": "Nuxt"
+      },
+      {
+        "id": "expo",
+        "label": "Expo"
+      },
+      {
+        "id": "react-native",
+        "label": "React Native"
+      },
+      {
+        "id": "swiftui",
+        "label": "SwiftUI"
+      },
+      {
+        "id": "jetpack-compose",
+        "label": "Jetpack Compose"
+      },
+      {
+        "id": "kotlin-multiplatform",
+        "label": "Kotlin Multiplatform"
+      },
+      {
+        "id": "flutter",
+        "label": "Flutter"
+      },
+      {
+        "id": "dotnet-maui",
+        "label": ".NET MAUI"
+      },
+      {
+        "id": "electron",
+        "label": "Electron"
+      },
+      {
+        "id": "phoenix",
+        "label": "Phoenix"
+      },
+      {
+        "id": "cloudflare-workers",
+        "label": "Cloudflare Workers"
+      },
+      {
+        "id": "nodejs",
+        "label": "Node.js"
+      },
+      {
+        "id": "python",
+        "label": "Python"
+      }
+    ],
+    "useCase": [
+      {
+        "id": "starter",
+        "label": "Starter app"
+      },
+      {
+        "id": "ai-chat",
+        "label": "AI chat"
+      },
+      {
+        "id": "payments",
+        "label": "Payments"
+      },
+      {
+        "id": "in-app-purchases",
+        "label": "In-app purchases"
+      },
+      {
+        "id": "authentication",
+        "label": "Authentication"
+      },
+      {
+        "id": "iframes",
+        "label": "Iframes"
+      },
+      {
+        "id": "test-isolation",
+        "label": "Test isolation"
+      },
+      {
+        "id": "cloud-browsers",
+        "label": "Cloud browsers"
+      },
+      {
+        "id": "cloud-devices",
+        "label": "Cloud devices"
+      },
+      {
+        "id": "e-commerce",
+        "label": "E-commerce"
+      },
+      {
+        "id": "realtime",
+        "label": "Real-time"
+      },
+      {
+        "id": "api-testing",
+        "label": "API testing"
+      },
+      {
+        "id": "mcp",
+        "label": "MCP"
+      },
+      {
+        "id": "ota-updates",
+        "label": "OTA updates"
+      },
+      {
+        "id": "module-federation",
+        "label": "Module Federation"
+      },
+      {
+        "id": "physical-devices",
+        "label": "Physical devices"
+      },
+      {
+        "id": "preview-deployments",
+        "label": "Preview deployments"
+      },
+      {
+        "id": "replay-cache",
+        "label": "Replay cache"
+      },
+      {
+        "id": "reporting",
+        "label": "Reporting"
+      },
+      {
+        "id": "time-zones",
+        "label": "Time zones"
+      },
+      {
+        "id": "email",
+        "label": "Email"
+      },
+      {
+        "id": "i18n",
+        "label": "Internationalization"
+      },
+      {
+        "id": "file-uploads",
+        "label": "File uploads"
+      },
+      {
+        "id": "location",
+        "label": "Location"
+      },
+      {
+        "id": "biometrics",
+        "label": "Biometrics"
+      },
+      {
+        "id": "deep-links",
+        "label": "Deep links"
+      },
+      {
+        "id": "migration",
+        "label": "Migration"
+      },
+      {
+        "id": "ci",
+        "label": "CI"
+      },
+      {
+        "id": "drag-and-drop",
+        "label": "Drag and drop"
+      },
+      {
+        "id": "custom-executors",
+        "label": "Custom executors"
+      },
+      {
+        "id": "automation",
+        "label": "Automation"
+      }
+    ],
+    "platform": [
+      {
+        "id": "web",
+        "label": "Web"
+      },
+      {
+        "id": "ios",
+        "label": "iOS"
+      },
+      {
+        "id": "android",
+        "label": "Android"
+      },
+      {
+        "id": "desktop",
+        "label": "Desktop"
+      }
+    ]
+  },
+  "examples": [
+    {
+      "slug": "with-vite",
+      "title": "e2e with Vite",
+      "shortTitle": "Vite",
+      "description": "React with Vite, tested in Chromium.",
+      "icon": "vite.svg",
+      "source": "official",
+      "repository": "https://github.com/e2e-inc/e2e/tree/main/examples/with-vite",
+      "author": {
+        "name": "e2e",
+        "github": "e2e-inc"
+      },
+      "license": "Apache-2.0",
+      "tags": {
+        "framework": [
+          "vite",
+          "react"
+        ],
+        "useCase": [
+          "starter"
+        ],
+        "platform": [
+          "web"
+        ]
+      }
+    },
+    {
+      "slug": "with-next",
+      "title": "e2e with Next.js",
+      "shortTitle": "Next.js",
+      "description": "Next.js App Router, started by the runner and tested in Chromium.",
+      "icon": "nextjs.svg",
+      "invertIcon": true,
+      "source": "official",
+      "repository": "https://github.com/e2e-inc/e2e/tree/main/examples/with-next",
+      "author": {
+        "name": "e2e",
+        "github": "e2e-inc"
+      },
+      "license": "Apache-2.0",
+      "tags": {
+        "framework": [
+          "nextjs",
+          "react"
+        ],
+        "useCase": [
+          "starter"
+        ],
+        "platform": [
+          "web"
+        ]
+      }
+    },
+    {
+      "slug": "with-astro",
+      "title": "e2e with Astro",
+      "shortTitle": "Astro",
+      "description": "An Astro page with no UI framework, started by the runner and tested in Chromium.",
+      "icon": "astro.svg",
+      "invertIcon": true,
+      "source": "official",
+      "repository": "https://github.com/e2e-inc/e2e/tree/main/examples/with-astro",
+      "author": {
+        "name": "e2e",
+        "github": "e2e-inc"
+      },
+      "license": "Apache-2.0",
+      "tags": {
+        "framework": [
+          "astro"
+        ],
+        "useCase": [
+          "starter"
+        ],
+        "platform": [
+          "web"
+        ]
+      }
+    },
+    {
+      "slug": "with-angular",
+      "title": "e2e with Angular",
+      "shortTitle": "Angular",
+      "description": "A standalone Angular component, started by the runner and tested in Chromium.",
+      "icon": "angular.svg",
+      "source": "official",
+      "repository": "https://github.com/e2e-inc/e2e/tree/main/examples/with-angular",
+      "author": {
+        "name": "e2e",
+        "github": "e2e-inc"
+      },
+      "license": "Apache-2.0",
+      "tags": {
+        "framework": [
+          "angular"
+        ],
+        "useCase": [
+          "starter"
+        ],
+        "platform": [
+          "web"
+        ]
+      }
+    },
+    {
+      "slug": "with-expo",
+      "title": "e2e with Expo",
+      "shortTitle": "Expo",
+      "description": "React Native with Expo, tested on web, iOS, and Android.",
+      "icon": "expo.svg",
+      "invertIcon": true,
+      "source": "official",
+      "repository": "https://github.com/e2e-inc/e2e/tree/main/examples/with-expo",
+      "author": {
+        "name": "e2e",
+        "github": "e2e-inc"
+      },
+      "license": "Apache-2.0",
+      "tags": {
+        "framework": [
+          "expo",
+          "react-native"
+        ],
+        "useCase": [
+          "starter"
+        ],
+        "platform": [
+          "web",
+          "ios",
+          "android"
+        ]
+      }
+    },
+    {
+      "slug": "with-swiftui",
+      "title": "e2e with SwiftUI",
+      "shortTitle": "SwiftUI",
+      "description": "A native iOS and macOS app, tested on an iPhone simulator and on the Mac.",
+      "icon": "swiftui.png",
+      "source": "official",
+      "repository": "https://github.com/e2e-inc/e2e/tree/main/examples/with-swiftui",
+      "author": {
+        "name": "e2e",
+        "github": "e2e-inc"
+      },
+      "license": "Apache-2.0",
+      "tags": {
+        "framework": [
+          "swiftui"
+        ],
+        "useCase": [
+          "starter"
+        ],
+        "platform": [
+          "ios",
+          "desktop"
+        ]
+      }
+    },
+    {
+      "slug": "with-compose",
+      "title": "e2e with Jetpack Compose",
+      "shortTitle": "Jetpack Compose",
+      "description": "A native Android app, tested on an emulator.",
+      "icon": "jetpack-compose.svg",
+      "source": "official",
+      "repository": "https://github.com/e2e-inc/e2e/tree/main/examples/with-compose",
+      "author": {
+        "name": "e2e",
+        "github": "e2e-inc"
+      },
+      "license": "Apache-2.0",
+      "tags": {
+        "framework": [
+          "jetpack-compose"
+        ],
+        "useCase": [
+          "starter"
+        ],
+        "platform": [
+          "android"
+        ]
+      }
+    },
+    {
+      "slug": "with-kotlin-multiplatform",
+      "title": "e2e with Kotlin Multiplatform",
+      "shortTitle": "Kotlin Multiplatform",
+      "description": "One Compose Multiplatform screen, tested on Android and iOS.",
+      "icon": "kotlin.svg",
+      "source": "official",
+      "repository": "https://github.com/e2e-inc/e2e/tree/main/examples/with-kotlin-multiplatform",
+      "author": {
+        "name": "e2e",
+        "github": "e2e-inc"
+      },
+      "license": "Apache-2.0",
+      "tags": {
+        "framework": [
+          "kotlin-multiplatform"
+        ],
+        "useCase": [
+          "starter"
+        ],
+        "platform": [
+          "ios",
+          "android"
+        ]
+      }
+    },
+    {
+      "slug": "with-flutter",
+      "title": "e2e with Flutter",
+      "shortTitle": "Flutter",
+      "description": "A Flutter app, tested on Android and iOS.",
+      "icon": "flutter.svg",
+      "source": "official",
+      "repository": "https://github.com/e2e-inc/e2e/tree/main/examples/with-flutter",
+      "author": {
+        "name": "e2e",
+        "github": "e2e-inc"
+      },
+      "license": "Apache-2.0",
+      "tags": {
+        "framework": [
+          "flutter"
+        ],
+        "useCase": [
+          "starter"
+        ],
+        "platform": [
+          "ios",
+          "android"
+        ]
+      }
+    },
+    {
+      "slug": "with-maui",
+      "title": "e2e with .NET MAUI",
+      "shortTitle": ".NET MAUI",
+      "description": "A .NET MAUI app, tested on Android and iOS.",
+      "icon": "dotnet.svg",
+      "source": "official",
+      "repository": "https://github.com/e2e-inc/e2e/tree/main/examples/with-maui",
+      "author": {
+        "name": "e2e",
+        "github": "e2e-inc"
+      },
+      "license": "Apache-2.0",
+      "tags": {
+        "framework": [
+          "dotnet-maui"
+        ],
+        "useCase": [
+          "starter"
+        ],
+        "platform": [
+          "ios",
+          "android"
+        ]
+      }
+    },
+    {
+      "slug": "with-electron",
+      "title": "e2e with Electron",
+      "shortTitle": "Electron",
+      "description": "An Electron desktop app, launched by the runner and tested through Chromium's accessibility tree.",
+      "icon": "electron.svg",
+      "source": "official",
+      "repository": "https://github.com/e2e-inc/e2e/tree/main/examples/with-electron",
+      "author": {
+        "name": "e2e",
+        "github": "e2e-inc"
+      },
+      "license": "Apache-2.0",
+      "tags": {
+        "framework": [
+          "electron"
+        ],
+        "useCase": [
+          "starter"
+        ],
+        "platform": [
+          "desktop"
+        ]
+      }
+    },
+    {
+      "slug": "ai-chat",
+      "title": "Testing an AI chat with e2e",
+      "shortTitle": "AI chat",
+      "description": "A support chat answering with a real model through the AI SDK and AI Gateway, checked by what each reply means.",
+      "source": "official",
+      "repository": "https://github.com/e2e-inc/e2e-ai-chat",
+      "author": {
+        "name": "e2e",
+        "github": "e2e-inc"
+      },
+      "license": "MIT",
+      "licenseUrl": "https://github.com/e2e-inc/e2e-ai-chat/blob/main/LICENSE",
+      "tags": {
+        "framework": [
+          "nextjs",
+          "react"
+        ],
+        "useCase": [
+          "ai-chat"
+        ],
+        "platform": [
+          "web"
+        ]
+      }
+    },
+    {
+      "slug": "stripe",
+      "title": "Testing Stripe payments with e2e",
+      "shortTitle": "Stripe",
+      "description": "Stripe hosted checkout in a sandbox, with paid, declined, and 3D Secure cards.",
+      "icon": "stripe.svg",
+      "source": "official",
+      "repository": "https://github.com/e2e-inc/e2e-stripe",
+      "author": {
+        "name": "e2e",
+        "github": "e2e-inc"
+      },
+      "license": "MIT",
+      "licenseUrl": "https://github.com/e2e-inc/e2e-stripe/blob/main/LICENSE",
+      "tags": {
+        "framework": [
+          "nextjs",
+          "react"
+        ],
+        "useCase": [
+          "payments"
+        ],
+        "platform": [
+          "web"
+        ]
+      }
+    },
+    {
+      "slug": "paypal",
+      "title": "Testing PayPal payments with e2e",
+      "shortTitle": "PayPal",
+      "description": "PayPal redirect checkout in the sandbox, paid with a sandbox buyer or a card.",
+      "icon": "paypal.svg",
+      "source": "official",
+      "repository": "https://github.com/e2e-inc/e2e-paypal",
+      "author": {
+        "name": "e2e",
+        "github": "e2e-inc"
+      },
+      "license": "MIT",
+      "licenseUrl": "https://github.com/e2e-inc/e2e-paypal/blob/main/LICENSE",
+      "tags": {
+        "framework": [
+          "nextjs",
+          "react"
+        ],
+        "useCase": [
+          "payments"
+        ],
+        "platform": [
+          "web"
+        ]
+      }
+    },
+    {
+      "slug": "paddle",
+      "title": "Testing Paddle payments with e2e",
+      "shortTitle": "Paddle",
+      "description": "Paddle overlay checkout in a sandbox, with successful, declined, and 3D Secure cards.",
+      "icon": "paddle.svg",
+      "source": "official",
+      "repository": "https://github.com/e2e-inc/e2e-paddle",
+      "author": {
+        "name": "e2e",
+        "github": "e2e-inc"
+      },
+      "license": "MIT",
+      "licenseUrl": "https://github.com/e2e-inc/e2e-paddle/blob/main/LICENSE",
+      "tags": {
+        "framework": [
+          "nextjs",
+          "react"
+        ],
+        "useCase": [
+          "payments",
+          "iframes"
+        ],
+        "platform": [
+          "web"
+        ]
+      }
+    },
+    {
+      "slug": "revenuecat",
+      "title": "Testing RevenueCat in-app purchases with e2e",
+      "shortTitle": "RevenueCat",
+      "description": "Real purchases through the RevenueCat paywall and Test Store in an Expo app, on iOS and Android.",
+      "icon": "revenuecat.svg",
+      "source": "official",
+      "repository": "https://github.com/e2e-inc/e2e-revenuecat",
+      "author": {
+        "name": "e2e",
+        "github": "e2e-inc"
+      },
+      "license": "MIT",
+      "licenseUrl": "https://github.com/e2e-inc/e2e-revenuecat/blob/main/LICENSE",
+      "tags": {
+        "framework": [
+          "expo",
+          "react-native"
+        ],
+        "useCase": [
+          "in-app-purchases",
+          "payments"
+        ],
+        "platform": [
+          "ios",
+          "android"
+        ]
+      }
+    },
+    {
+      "slug": "clerk",
+      "title": "Testing Clerk sign-in with e2e",
+      "shortTitle": "Clerk",
+      "description": "Sign-in on Clerk hosted pages with a password, an email code, and Google, plus sign-up and sign-out.",
+      "icon": "clerk.svg",
+      "source": "official",
+      "repository": "https://github.com/e2e-inc/e2e-clerk",
+      "author": {
+        "name": "e2e",
+        "github": "e2e-inc"
+      },
+      "license": "MIT",
+      "licenseUrl": "https://github.com/e2e-inc/e2e-clerk/blob/main/LICENSE",
+      "tags": {
+        "framework": [
+          "nextjs",
+          "react"
+        ],
+        "useCase": [
+          "authentication"
+        ],
+        "platform": [
+          "web"
+        ]
+      }
+    },
+    {
+      "slug": "iframes",
+      "title": "Testing iframes with e2e",
+      "shortTitle": "Iframes",
+      "description": "A card checkout built from nested cross-origin iframes, like a hosted payment form.",
+      "source": "official",
+      "repository": "https://github.com/e2e-inc/e2e-iframes",
+      "author": {
+        "name": "e2e",
+        "github": "e2e-inc"
+      },
+      "license": "MIT",
+      "licenseUrl": "https://github.com/e2e-inc/e2e-iframes/blob/main/LICENSE",
+      "tags": {
+        "framework": [
+          "nextjs",
+          "react"
+        ],
+        "useCase": [
+          "iframes",
+          "payments"
+        ],
+        "platform": [
+          "web"
+        ]
+      }
+    },
+    {
+      "slug": "calendar",
+      "title": "Testing a booking calendar across time zones with e2e",
+      "shortTitle": "Calendar",
+      "description": "A date picker and a time list in a Next.js booking card, booked by the same tests as a visitor in London and one in New York.",
+      "source": "official",
+      "repository": "https://github.com/e2e-inc/e2e-calendar",
+      "author": {
+        "name": "e2e",
+        "github": "e2e-inc"
+      },
+      "license": "MIT",
+      "licenseUrl": "https://github.com/e2e-inc/e2e-calendar/blob/main/LICENSE",
+      "tags": {
+        "framework": [
+          "nextjs",
+          "react"
+        ],
+        "useCase": [
+          "time-zones"
+        ],
+        "platform": [
+          "web"
+        ]
+      }
+    },
+    {
+      "slug": "onboarding",
+      "title": "Testing an Expo onboarding with e2e",
+      "shortTitle": "Onboarding",
+      "description": "An email code the agent reads from a local Mailpit inbox, then the OS notification prompt, in an Expo app on iOS and Android.",
+      "source": "official",
+      "repository": "https://github.com/e2e-inc/e2e-onboarding",
+      "author": {
+        "name": "e2e",
+        "github": "e2e-inc"
+      },
+      "license": "MIT",
+      "licenseUrl": "https://github.com/e2e-inc/e2e-onboarding/blob/main/LICENSE",
+      "tags": {
+        "framework": [
+          "expo",
+          "react-native"
+        ],
+        "useCase": [
+          "email",
+          "authentication"
+        ],
+        "platform": [
+          "ios",
+          "android"
+        ]
+      }
+    },
+    {
+      "slug": "shopify",
+      "title": "Testing Shopify checkout with e2e",
+      "shortTitle": "Shopify",
+      "description": "A Next.js storefront that sends shoppers to Shopify's own checkout in a dev store, with paid, declined, and discounted checkouts each checked through the Admin API.",
+      "icon": "shopify.svg",
+      "source": "official",
+      "repository": "https://github.com/e2e-inc/e2e-shopify",
+      "author": {
+        "name": "e2e",
+        "github": "e2e-inc"
+      },
+      "license": "MIT",
+      "licenseUrl": "https://github.com/e2e-inc/e2e-shopify/blob/main/LICENSE",
+      "tags": {
+        "framework": [
+          "nextjs",
+          "react"
+        ],
+        "useCase": [
+          "e-commerce",
+          "payments",
+          "iframes"
+        ],
+        "platform": [
+          "web"
+        ]
+      }
+    },
+    {
+      "slug": "i18n",
+      "title": "Testing a site in three languages with e2e",
+      "shortTitle": "i18n",
+      "description": "A Nuxt contact form in English, German, and Spanish, with tests written once in English and each agent step handed to a persona who reads that language.",
+      "source": "official",
+      "repository": "https://github.com/e2e-inc/e2e-i18n",
+      "author": {
+        "name": "e2e",
+        "github": "e2e-inc"
+      },
+      "license": "MIT",
+      "licenseUrl": "https://github.com/e2e-inc/e2e-i18n/blob/main/LICENSE",
+      "tags": {
+        "framework": [
+          "nuxt",
+          "vue"
+        ],
+        "useCase": [
+          "i18n"
+        ],
+        "platform": [
+          "web"
+        ]
+      }
+    },
+    {
+      "slug": "file-upload",
+      "title": "Testing file uploads with e2e",
+      "shortTitle": "File upload",
+      "description": "Image uploads from a Next.js page to a private Vercel Blob store: picking and dropping a file, refusing the wrong one, and a download checked byte for byte.",
+      "source": "official",
+      "repository": "https://github.com/e2e-inc/e2e-file-upload",
+      "author": {
+        "name": "e2e",
+        "github": "e2e-inc"
+      },
+      "license": "MIT",
+      "licenseUrl": "https://github.com/e2e-inc/e2e-file-upload/blob/main/LICENSE",
+      "tags": {
+        "framework": [
+          "nextjs",
+          "react"
+        ],
+        "useCase": [
+          "file-uploads"
+        ],
+        "platform": [
+          "web"
+        ]
+      }
+    },
+    {
+      "slug": "location",
+      "title": "Testing location in an Expo app with e2e",
+      "shortTitle": "Location",
+      "description": "The permission prompt, a moving device, going offline on Android, and turning location back on in Settings, in an Expo app on iOS and Android.",
+      "source": "official",
+      "repository": "https://github.com/e2e-inc/e2e-location",
+      "author": {
+        "name": "e2e",
+        "github": "e2e-inc"
+      },
+      "license": "MIT",
+      "licenseUrl": "https://github.com/e2e-inc/e2e-location/blob/main/LICENSE",
+      "tags": {
+        "framework": [
+          "expo",
+          "react-native"
+        ],
+        "useCase": [
+          "location"
+        ],
+        "platform": [
+          "ios",
+          "android"
+        ]
+      }
+    },
+    {
+      "slug": "biometrics",
+      "title": "Testing Face ID and fingerprint unlock with e2e",
+      "shortTitle": "Biometrics",
+      "description": "An Expo lock screen on iOS and Android: Face ID and fingerprint matches and misses, the PIN fallback, and relocking when the app goes to the background.",
+      "source": "official",
+      "repository": "https://github.com/e2e-inc/e2e-biometrics",
+      "author": {
+        "name": "e2e",
+        "github": "e2e-inc"
+      },
+      "license": "MIT",
+      "licenseUrl": "https://github.com/e2e-inc/e2e-biometrics/blob/main/LICENSE",
+      "tags": {
+        "framework": [
+          "expo",
+          "react-native"
+        ],
+        "useCase": [
+          "biometrics",
+          "authentication"
+        ],
+        "platform": [
+          "ios",
+          "android"
+        ]
+      }
+    },
+    {
+      "slug": "deep-links",
+      "title": "Testing deep links in an Expo app with e2e",
+      "shortTitle": "Deep links",
+      "description": "Order links opened from a cold start and while the app runs, an unknown order, and a link to no screen, in an Expo app on iOS and Android.",
+      "source": "official",
+      "repository": "https://github.com/e2e-inc/e2e-deep-links",
+      "author": {
+        "name": "e2e",
+        "github": "e2e-inc"
+      },
+      "license": "MIT",
+      "licenseUrl": "https://github.com/e2e-inc/e2e-deep-links/blob/main/LICENSE",
+      "tags": {
+        "framework": [
+          "expo",
+          "react-native"
+        ],
+        "useCase": [
+          "deep-links"
+        ],
+        "platform": [
+          "ios",
+          "android"
+        ]
+      }
+    },
+    {
+      "slug": "react-native",
+      "title": "Testing a React Native podcast app with e2e",
+      "shortTitle": "React Native",
+      "description": "A mock podcast app built with Expo: its player, search, library, playlists, and settings tested by one suite on iOS, Android, and web, with agent steps replayed from a committed cache.",
+      "source": "official",
+      "repository": "https://github.com/e2e-inc/e2e-react-native",
+      "author": {
+        "name": "e2e",
+        "github": "e2e-inc"
+      },
+      "license": "MIT",
+      "licenseUrl": "https://github.com/e2e-inc/e2e-react-native/blob/main/LICENSE",
+      "tags": {
+        "framework": [
+          "expo",
+          "react-native"
+        ],
+        "useCase": [
+          "replay-cache"
+        ],
+        "platform": [
+          "web",
+          "ios",
+          "android"
+        ]
+      }
+    },
+    {
+      "slug": "github-actions",
+      "title": "Running e2e in GitHub Actions",
+      "shortTitle": "GitHub Actions",
+      "description": "A Next.js app whose locator and agent tests run on every pull request in GitHub Actions, with the report uploaded as an artifact.",
+      "source": "official",
+      "repository": "https://github.com/e2e-inc/e2e-github-actions",
+      "author": {
+        "name": "e2e",
+        "github": "e2e-inc"
+      },
+      "license": "MIT",
+      "licenseUrl": "https://github.com/e2e-inc/e2e-github-actions/blob/main/LICENSE",
+      "tags": {
+        "framework": [
+          "nextjs",
+          "react"
+        ],
+        "useCase": [
+          "ci"
+        ],
+        "platform": [
+          "web"
+        ]
+      }
+    },
+    {
+      "slug": "gitlab-ci",
+      "title": "Running e2e in GitLab CI/CD",
+      "shortTitle": "GitLab CI/CD",
+      "description": "A Next.js app whose locator and agent tests run in every merge request in GitLab CI/CD, with JUnit results in the merge request.",
+      "source": "official",
+      "repository": "https://gitlab.com/e2e_inc/e2e-gitlab-ci",
+      "author": {
+        "name": "e2e",
+        "github": "e2e-inc"
+      },
+      "license": "MIT",
+      "licenseUrl": "https://gitlab.com/e2e_inc/e2e-gitlab-ci/-/blob/main/LICENSE",
+      "tags": {
+        "framework": [
+          "nextjs",
+          "react"
+        ],
+        "useCase": [
+          "ci"
+        ],
+        "platform": [
+          "web"
+        ]
+      }
+    },
+    {
+      "slug": "vercel-previews",
+      "title": "Testing Vercel Previews with e2e",
+      "shortTitle": "Vercel Previews",
+      "description": "A Next.js app tested against every Vercel preview and production deployment, with a Deployment Check that holds back a failing production deployment.",
+      "icon": "vercel.svg",
+      "invertIcon": true,
+      "source": "official",
+      "repository": "https://github.com/e2e-inc/e2e-vercel",
+      "author": {
+        "name": "e2e",
+        "github": "e2e-inc"
+      },
+      "license": "MIT",
+      "licenseUrl": "https://github.com/e2e-inc/e2e-vercel/blob/main/LICENSE",
+      "tags": {
+        "framework": [
+          "nextjs",
+          "react"
+        ],
+        "useCase": [
+          "preview-deployments",
+          "ci"
+        ],
+        "platform": [
+          "web"
+        ]
+      }
+    },
+    {
+      "slug": "web-scraper",
+      "title": "Scraping a website with e2e core",
+      "shortTitle": "Web scraper",
+      "description": "A script that collects every Science Fiction book from Books to Scrape with @e2e-dev/core, the agent navigating and extracting data with no CSS selectors.",
+      "source": "official",
+      "repository": "https://github.com/e2e-inc/e2e-web-scraper",
+      "author": {
+        "name": "e2e",
+        "github": "e2e-inc"
+      },
+      "license": "MIT",
+      "licenseUrl": "https://github.com/e2e-inc/e2e-web-scraper/blob/main/LICENSE",
+      "tags": {
+        "framework": [
+          "nodejs"
+        ],
+        "useCase": [
+          "automation"
+        ],
+        "platform": [
+          "web"
+        ]
+      }
+    },
+    {
+      "slug": "electron",
+      "title": "Testing an Electron app with e2e",
+      "shortTitle": "Electron app",
+      "description": "A demo Electron app, tested on macOS, Windows, and Linux with locator tests and agent tests.",
+      "source": "official",
+      "repository": "https://github.com/e2e-inc/e2e-electron",
+      "author": {
+        "name": "e2e",
+        "github": "e2e-inc"
+      },
+      "license": "MIT",
+      "licenseUrl": "https://github.com/e2e-inc/e2e-electron/blob/main/LICENSE",
+      "tags": {
+        "framework": [
+          "electron"
+        ],
+        "platform": [
+          "desktop"
+        ]
+      }
+    },
+    {
+      "slug": "macos",
+      "title": "Testing a SwiftUI macOS app with e2e",
+      "shortTitle": "macOS app",
+      "description": "A SwiftUI messaging app for macOS with a mock backend, tested through the accessibility tree with locator tests and agent tests.",
+      "source": "official",
+      "repository": "https://github.com/e2e-inc/e2e-macos",
+      "author": {
+        "name": "e2e",
+        "github": "e2e-inc"
+      },
+      "license": "MIT",
+      "licenseUrl": "https://github.com/e2e-inc/e2e-macos/blob/main/LICENSE",
+      "tags": {
+        "framework": [
+          "swiftui"
+        ],
+        "platform": [
+          "desktop"
+        ]
+      }
+    },
+    {
+      "slug": "smolmachines",
+      "title": "Testing in smol machines with e2e",
+      "shortTitle": "smol machines",
+      "description": "Each test attempt runs in its own branch of a smol machines microVM, with its own copy of the running app and its data.",
+      "icon": "smolmachines.svg",
+      "invertIcon": true,
+      "source": "partner",
+      "repository": "https://github.com/smol-machines/e2e-smolmachines",
+      "author": {
+        "name": "smol machines",
+        "github": "smol-machines",
+        "website": "https://smolmachines.com"
+      },
+      "license": "Apache-2.0",
+      "licenseUrl": "https://github.com/smol-machines/e2e-smolmachines/blob/main/LICENSE",
+      "tags": {
+        "framework": [
+          "nodejs"
+        ],
+        "useCase": [
+          "test-isolation"
+        ],
+        "platform": [
+          "web"
+        ]
+      }
+    },
+    {
+      "slug": "kernel",
+      "title": "Testing in KERNEL cloud browsers with e2e",
+      "shortTitle": "KERNEL",
+      "description": "Agent steps and locator assertions against a live docs site in a KERNEL cloud browser, with a session replay of each failed test.",
+      "icon": "kernel.svg",
+      "source": "partner",
+      "repository": "https://github.com/kernel/cookbooks/tree/main/integrations/e2e-kernel",
+      "author": {
+        "name": "KERNEL",
+        "github": "kernel",
+        "website": "https://www.kernel.sh"
+      },
+      "license": "MIT",
+      "licenseUrl": "https://github.com/kernel/cookbooks/blob/main/LICENSE",
+      "tags": {
+        "framework": [
+          "nodejs"
+        ],
+        "useCase": [
+          "cloud-browsers"
+        ],
+        "platform": [
+          "web"
+        ]
+      }
+    },
+    {
+      "slug": "limrun",
+      "title": "Testing iOS and Android apps on Limrun with e2e",
+      "shortTitle": "Limrun",
+      "description": "The same greeting-form tests on hosted iOS and Android devices, with both apps built remotely on Limrun.",
+      "icon": "limrun.svg",
+      "source": "partner",
+      "repository": "https://github.com/limrun-inc/testerarmy-e2e-limrun",
+      "author": {
+        "name": "Limrun",
+        "github": "limrun-inc",
+        "website": "https://limrun.com"
+      },
+      "license": "Apache-2.0",
+      "licenseUrl": "https://github.com/limrun-inc/testerarmy-e2e-limrun/blob/main/LICENSE",
+      "tags": {
+        "framework": [
+          "swiftui",
+          "jetpack-compose"
+        ],
+        "useCase": [
+          "cloud-devices"
+        ],
+        "platform": [
+          "ios",
+          "android"
+        ]
+      }
+    },
+    {
+      "slug": "expo-simulators",
+      "title": "Testing an Expo app on Expo Simulators with e2e",
+      "shortTitle": "Expo Simulators",
+      "description": "An Expo UI greeting form tested on hosted iOS simulators and Android emulators, in Expo Workflows on every pull request, and on web.",
+      "icon": "expo.svg",
+      "invertIcon": true,
+      "source": "partner",
+      "repository": "https://github.com/expo/examples/tree/master/with-e2e",
+      "author": {
+        "name": "Expo",
+        "github": "expo",
+        "website": "https://expo.dev"
+      },
+      "license": "MIT",
+      "licenseUrl": "https://github.com/expo/examples/blob/master/LICENSE",
+      "tags": {
+        "framework": [
+          "expo",
+          "react-native"
+        ],
+        "useCase": [
+          "cloud-devices"
+        ],
+        "platform": [
+          "web",
+          "ios",
+          "android"
+        ]
+      }
+    },
+    {
+      "slug": "lightpanda",
+      "title": "Testing in Lightpanda with e2e",
+      "shortTitle": "Lightpanda",
+      "description": "A store page that loads its product and reviews with JavaScript, tested in a Lightpanda started on your machine, with no Chrome to install, or in Lightpanda Cloud.",
+      "icon": "lightpanda.svg",
+      "source": "partner",
+      "repository": "https://github.com/lightpanda-io/demo/tree/main/e2e",
+      "author": {
+        "name": "Lightpanda",
+        "github": "lightpanda-io",
+        "website": "https://lightpanda.io"
+      },
+      "license": "Apache-2.0",
+      "licenseUrl": "https://github.com/lightpanda-io/demo/blob/main/LICENSE",
+      "tags": {
+        "framework": [
+          "nodejs"
+        ],
+        "useCase": [
+          "cloud-browsers"
+        ],
+        "platform": [
+          "web"
+        ]
+      }
+    },
+    {
+      "slug": "moli",
+      "title": "Testing sign-in with e2e in a local Moli browser",
+      "shortTitle": "Moli",
+      "description": "Test a sign-in form locally with Moli. Capture the signed-in dashboard and verify that signing out blocks access. No API keys required.",
+      "icon": "moli.png",
+      "source": "partner",
+      "repository": "https://github.com/lexmount/moli/tree/main/examples/e2e-sign-in",
+      "author": {
+        "name": "Lexmount",
+        "github": "lexmount",
+        "website": "https://browser.lexmount.com"
+      },
+      "license": "Apache-2.0",
+      "licenseUrl": "https://github.com/lexmount/moli/blob/main/examples/e2e-sign-in/LICENSE",
+      "tags": {
+        "framework": [
+          "nodejs"
+        ],
+        "useCase": [
+          "authentication"
+        ],
+        "platform": [
+          "web"
+        ]
+      }
+    },
+    {
+      "slug": "notte",
+      "title": "Testing in Notte cloud browsers with e2e",
+      "shortTitle": "Notte",
+      "description": "Each test attempt runs in its own Notte cloud browser, through a browser provider for e2e's web engine.",
+      "icon": "notte.svg",
+      "invertIcon": true,
+      "source": "partner",
+      "repository": "https://github.com/nottelabs/notte/tree/704dcf9d4ce534955937cde8e557b302336394d3/examples/e2e",
+      "author": {
+        "name": "Notte",
+        "github": "nottelabs",
+        "website": "https://www.notte.cc"
+      },
+      "license": "SSPL-1.0",
+      "licenseUrl": "https://github.com/nottelabs/notte/blob/704dcf9d4ce534955937cde8e557b302336394d3/LICENSE",
+      "tags": {
+        "framework": [
+          "nodejs"
+        ],
+        "useCase": [
+          "cloud-browsers"
+        ],
+        "platform": [
+          "web"
+        ]
+      }
+    },
+    {
+      "slug": "e2b",
+      "title": "Testing Android and web apps in E2B sandboxes with e2e",
+      "shortTitle": "E2B",
+      "description": "The game 2048 on Android 16 and Wikipedia in Chromium, each in E2B sandboxes with one scripted test and one agent test, and no Android SDK, emulator, or adb on your machine.",
+      "icon": "e2b.svg",
+      "source": "partner",
+      "repository": "https://github.com/e2b-dev/e2b-cookbook/tree/main/examples/e2e-android-web-tests-js",
+      "author": {
+        "name": "E2B",
+        "github": "e2b-dev",
+        "website": "https://e2b.dev"
+      },
+      "license": "NONE",
+      "licenseUrl": "https://choosealicense.com/no-permission/",
+      "tags": {
+        "framework": [
+          "nodejs"
+        ],
+        "useCase": [
+          "cloud-devices",
+          "cloud-browsers"
+        ],
+        "platform": [
+          "android",
+          "web"
+        ]
+      }
+    },
+    {
+      "slug": "codemagic",
+      "title": "Testing a Flutter app on Codemagic with e2e",
+      "shortTitle": "Codemagic",
+      "description": "A Flutter coffee-ordering app tested on an iOS simulator and an Android emulator in Codemagic, with the suite gating each release and the agent test replayed from a committed recording.",
+      "icon": "codemagic.svg",
+      "source": "partner",
+      "repository": "https://github.com/codemagic-ci-cd/codemagic-e2e-flutter-sample",
+      "author": {
+        "name": "Codemagic",
+        "github": "codemagic-ci-cd",
+        "website": "https://codemagic.io"
+      },
+      "license": "MIT",
+      "licenseUrl": "https://github.com/codemagic-ci-cd/codemagic-e2e-flutter-sample/blob/main/LICENSE",
+      "tags": {
+        "framework": [
+          "flutter"
+        ],
+        "useCase": [
+          "ci",
+          "replay-cache"
+        ],
+        "platform": [
+          "ios",
+          "android"
+        ]
+      }
+    },
+    {
+      "slug": "pipedash",
+      "title": "Testing Pipedash's App Store screenshot editor with e2e",
+      "shortTitle": "Pipedash",
+      "description": "The Next.js editor that builds Pipedash's iPhone and iPad App Store screenshots, tested in Google Chrome.",
+      "source": "community",
+      "repository": "https://github.com/hcavarsan/pipedash/tree/476371c441fc098f1b800d5317a5cffe3aa55ffd/ios/app-store-screenshots",
+      "author": {
+        "name": "Henrique Cavarsan",
+        "github": "hcavarsan"
+      },
+      "license": "GPL-3.0",
+      "licenseUrl": "https://github.com/hcavarsan/pipedash/blob/476371c441fc098f1b800d5317a5cffe3aa55ffd/LICENSE",
+      "tags": {
+        "framework": [
+          "nextjs",
+          "react"
+        ],
+        "platform": [
+          "web"
+        ]
+      }
+    },
+    {
+      "slug": "wraps",
+      "title": "Testing the Wraps dashboard with e2e",
+      "shortTitle": "Wraps",
+      "description": "Sign-up, invitations, contacts, API keys, and plan gating in the Wraps Next.js dashboard, with agent steps on AI Gateway.",
+      "source": "community",
+      "repository": "https://github.com/wraps-team/wraps/tree/7642269838ae3d5dfec641c4338e072305c2f8f7/apps/e2e",
+      "readme": false,
+      "author": {
+        "name": "Wraps",
+        "github": "wraps-team"
+      },
+      "license": "AGPL-3.0",
+      "licenseUrl": "https://github.com/wraps-team/wraps/blob/7642269838ae3d5dfec641c4338e072305c2f8f7/LICENSE",
+      "tags": {
+        "framework": [
+          "nextjs",
+          "react"
+        ],
+        "useCase": [
+          "authentication"
+        ],
+        "platform": [
+          "web"
+        ]
+      }
+    },
+    {
+      "slug": "agenticx",
+      "title": "Testing AgenticX's admin console with e2e",
+      "shortTitle": "AgenticX",
+      "description": "Webhook settings in AgenticX's Next.js admin console, with a Chinese UI, driven by agent steps on any OpenAI-compatible model and replayed from the cache.",
+      "source": "community",
+      "repository": "https://github.com/DemonDamon/AgenticX/tree/f3e592161a41d18b4f3fcd910a2e85d7dcfa102d/enterprise/e2e",
+      "author": {
+        "name": "Damon Li",
+        "github": "DemonDamon"
+      },
+      "license": "Apache-2.0",
+      "licenseUrl": "https://github.com/DemonDamon/AgenticX/blob/f3e592161a41d18b4f3fcd910a2e85d7dcfa102d/LICENSE",
+      "tags": {
+        "framework": [
+          "nextjs",
+          "react"
+        ],
+        "platform": [
+          "web"
+        ]
+      }
+    },
+    {
+      "slug": "repack",
+      "title": "Testing Module Federation in Re.Pack with e2e",
+      "shortTitle": "Re.Pack",
+      "description": "A React Native host app that loads mini apps through Module Federation 2 with Re.Pack, smoke-tested on iOS and Android.",
+      "source": "community",
+      "repository": "https://github.com/callstack/repack/tree/171e3ec6e8011db0a756d19e1d806d512982c93c/apps/tester-federation-v2",
+      "readme": false,
+      "author": {
+        "name": "Callstack",
+        "github": "callstack"
+      },
+      "license": "MIT",
+      "licenseUrl": "https://github.com/callstack/repack/blob/171e3ec6e8011db0a756d19e1d806d512982c93c/LICENSE",
+      "tags": {
+        "framework": [
+          "react-native"
+        ],
+        "useCase": [
+          "module-federation"
+        ],
+        "platform": [
+          "ios",
+          "android"
+        ]
+      }
+    },
+    {
+      "slug": "maple",
+      "title": "Testing Maple's web app on PR previews with e2e",
+      "shortTitle": "Maple",
+      "description": "Alert rules in Maple's React app, tested with locators against each pull request's preview deployment, signed in with a single-use Clerk ticket.",
+      "source": "community",
+      "repository": "https://github.com/MapleTechLabs/maple/tree/f197a70082594ffccd31c02468a4bf9fcd9c7b81/apps/web/e2e",
+      "author": {
+        "name": "Maple",
+        "github": "MapleTechLabs"
+      },
+      "license": "FSL-1.1-ALv2",
+      "licenseUrl": "https://github.com/MapleTechLabs/maple/blob/f197a70082594ffccd31c02468a4bf9fcd9c7b81/LICENSE",
+      "tags": {
+        "framework": [
+          "vite",
+          "react"
+        ],
+        "useCase": [
+          "preview-deployments",
+          "authentication"
+        ],
+        "platform": [
+          "web"
+        ]
+      }
+    },
+    {
+      "slug": "bikecontrol",
+      "title": "Testing BikeControl's store screenshot editor with e2e",
+      "shortTitle": "BikeControl",
+      "description": "The Next.js editor that frames BikeControl's App Store, Google Play, and Microsoft Store screenshots, tested in Google Chrome.",
+      "source": "community",
+      "repository": "https://github.com/OpenBikeControl/bikecontrol/tree/e126b26f1f2fe3230e7c02a09f90936a6acc873d/store_screenshots",
+      "author": {
+        "name": "OpenBikeControl",
+        "github": "OpenBikeControl"
+      },
+      "license": "Non-Commercial",
+      "licenseUrl": "https://github.com/OpenBikeControl/bikecontrol/blob/e126b26f1f2fe3230e7c02a09f90936a6acc873d/LICENSE",
+      "tags": {
+        "framework": [
+          "nextjs",
+          "react"
+        ],
+        "platform": [
+          "web"
+        ]
+      }
+    },
+    {
+      "slug": "appduct",
+      "title": "Calling an app's tools from tests with Appduct and e2e",
+      "shortTitle": "Appduct",
+      "description": "The appduct fixture calls an app's own tools over MCP from tests and from agent steps, on web, iOS, and Android.",
+      "source": "community",
+      "repository": "https://github.com/callstackincubator/appduct/tree/be5e37afb5457bac106ade3de71bbbc2309db224/packages/e2e",
+      "author": {
+        "name": "Callstack Incubator",
+        "github": "callstackincubator"
+      },
+      "license": "MIT",
+      "licenseUrl": "https://github.com/callstackincubator/appduct/blob/be5e37afb5457bac106ade3de71bbbc2309db224/LICENSE",
+      "tags": {
+        "framework": [
+          "nodejs"
+        ],
+        "useCase": [
+          "mcp"
+        ],
+        "platform": [
+          "web",
+          "ios",
+          "android"
+        ]
+      }
+    },
+    {
+      "slug": "testomatio",
+      "title": "Reporting e2e results to Testomat.io",
+      "shortTitle": "Testomat.io",
+      "description": "A small to-do app tested in Chromium, with every result sent to Testomat.io by its e2e reporter.",
+      "source": "community",
+      "repository": "https://github.com/testomatio/reporter/tree/a7c071014c7e8188e7b0ce2bbcd48f85db627d00/example/e2e",
+      "readme": false,
+      "author": {
+        "name": "Testomat.io",
+        "github": "testomatio"
+      },
+      "license": "MIT",
+      "tags": {
+        "framework": [
+          "nodejs"
+        ],
+        "useCase": [
+          "reporting"
+        ],
+        "platform": [
+          "web"
+        ]
+      }
+    },
+    {
+      "slug": "mobai",
+      "title": "Testing on physical devices with MobAI and e2e",
+      "shortTitle": "MobAI",
+      "description": "A MobAI device engine for e2e: tests on physical iPhones and Android phones, simulators, emulators, and device farms, with results in MobAI's dashboard.",
+      "source": "community",
+      "repository": "https://github.com/MobAI-App/mobai-e2e/tree/c906837b3e332428417c97a070582623dfdb6f2a",
+      "author": {
+        "name": "MobAI",
+        "github": "MobAI-App"
+      },
+      "license": "Apache-2.0",
+      "licenseUrl": "https://github.com/MobAI-App/mobai-e2e/blob/c906837b3e332428417c97a070582623dfdb6f2a/LICENSE",
+      "tags": {
+        "framework": [
+          "nodejs"
+        ],
+        "useCase": [
+          "physical-devices",
+          "cloud-devices",
+          "reporting"
+        ],
+        "platform": [
+          "ios",
+          "android"
+        ]
+      }
+    },
+    {
+      "slug": "firmowid",
+      "title": "Testing Firmowid's invoicing with e2e",
+      "shortTitle": "Firmowid",
+      "description": "An invoice round trip in Firmowid, a Phoenix LiveView app with a Polish UI, driven by agent steps through OpenRouter.",
+      "source": "community",
+      "repository": "https://github.com/Alergeek-Ventures/firmowid/tree/c329a8e063e7bd8f96ec978c395fa0e40db5a376/e2e",
+      "readme": false,
+      "author": {
+        "name": "Alergeek Ventures",
+        "github": "Alergeek-Ventures"
+      },
+      "license": "AGPL-3.0",
+      "licenseUrl": "https://github.com/Alergeek-Ventures/firmowid/blob/c329a8e063e7bd8f96ec978c395fa0e40db5a376/LICENSE",
+      "tags": {
+        "framework": [
+          "phoenix"
+        ],
+        "platform": [
+          "web"
+        ]
+      }
+    },
+    {
+      "slug": "clerk-ios",
+      "title": "Testing Clerk's iOS SDK with e2e",
+      "shortTitle": "Clerk iOS",
+      "description": "Sign-in, sign-up, MFA, and organization flows of Clerk's iOS SDK in a SwiftUI host app, on an iOS simulator.",
+      "source": "community",
+      "repository": "https://github.com/clerk/clerk-ios/tree/bcf2c0e2f2fb59611005469a57f46768874f9ed9/e2e-tests",
+      "author": {
+        "name": "Clerk",
+        "github": "clerk"
+      },
+      "license": "MIT",
+      "licenseUrl": "https://github.com/clerk/clerk-ios/blob/bcf2c0e2f2fb59611005469a57f46768874f9ed9/LICENSE",
+      "tags": {
+        "framework": [
+          "swiftui"
+        ],
+        "useCase": [
+          "authentication"
+        ],
+        "platform": [
+          "ios"
+        ]
+      }
+    },
+    {
+      "slug": "clerk-android",
+      "title": "Testing Clerk's Android SDK with e2e",
+      "shortTitle": "Clerk Android",
+      "description": "Sign-in, sign-up, MFA, and organization flows of Clerk's Android SDK in a Jetpack Compose host app, on an Android emulator.",
+      "source": "community",
+      "repository": "https://github.com/clerk/clerk-android/tree/50cdece33d8459f73977ffa7c6e18e31429f329a/e2e-tests",
+      "author": {
+        "name": "Clerk",
+        "github": "clerk"
+      },
+      "license": "MIT",
+      "licenseUrl": "https://github.com/clerk/clerk-android/blob/50cdece33d8459f73977ffa7c6e18e31429f329a/LICENSE",
+      "tags": {
+        "framework": [
+          "jetpack-compose"
+        ],
+        "useCase": [
+          "authentication"
+        ],
+        "platform": [
+          "android"
+        ]
+      }
+    },
+    {
+      "slug": "teak",
+      "title": "Testing Teak's web app, API, CLI, and MCP server with e2e",
+      "shortTitle": "Teak",
+      "description": "Journeys across Teak's Next.js web app, REST API, CLI, and MCP server, run against a local stack that needs no secrets.",
+      "source": "community",
+      "repository": "https://github.com/praveenjuge/teak/tree/3c866919c4a28b7a1185f57bd244b32ce6ca7605/packages/tests",
+      "author": {
+        "name": "Praveen Juge",
+        "github": "praveenjuge"
+      },
+      "license": "MIT",
+      "licenseUrl": "https://github.com/praveenjuge/teak/blob/3c866919c4a28b7a1185f57bd244b32ce6ca7605/LICENSE",
+      "tags": {
+        "framework": [
+          "nextjs",
+          "react"
+        ],
+        "useCase": [
+          "authentication",
+          "api-testing",
+          "mcp"
+        ],
+        "platform": [
+          "web"
+        ]
+      }
+    },
+    {
+      "slug": "cezar",
+      "title": "Testing the Cezar cockpit with e2e",
+      "shortTitle": "Cezar",
+      "description": "Cezar's React cockpit, smoke-tested by e2e as a verification step that an agent's task cannot finish without.",
+      "source": "community",
+      "repository": "https://github.com/open-mercato/cezar/tree/2c5cf2a5793c7abd72decb062dfa35ca8f6d2d18/tests",
+      "readme": "https://github.com/open-mercato/cezar/blob/2c5cf2a5793c7abd72decb062dfa35ca8f6d2d18/docs/e2e-verification.md",
+      "author": {
+        "name": "Open Mercato",
+        "github": "open-mercato"
+      },
+      "license": "MIT",
+      "licenseUrl": "https://github.com/open-mercato/cezar/blob/2c5cf2a5793c7abd72decb062dfa35ca8f6d2d18/LICENSE",
+      "tags": {
+        "framework": [
+          "vite",
+          "react"
+        ],
+        "platform": [
+          "web"
+        ]
+      }
+    },
+    {
+      "slug": "hot-updater",
+      "title": "Testing OTA updates in hot-updater with e2e",
+      "shortTitle": "hot-updater",
+      "description": "Deterministic OTA update and recovery scenarios for a React Native app on iOS and Android, with no model.",
+      "source": "community",
+      "repository": "https://github.com/gronxb/hot-updater/tree/e9f1c1f791f7654723b74f35108ca120e402ebaf/e2e/mobile",
+      "author": {
+        "name": "Sungyu Kang",
+        "github": "gronxb"
+      },
+      "license": "MIT",
+      "licenseUrl": "https://github.com/gronxb/hot-updater/blob/e9f1c1f791f7654723b74f35108ca120e402ebaf/LICENSE",
+      "tags": {
+        "framework": [
+          "react-native"
+        ],
+        "useCase": [
+          "ota-updates"
+        ],
+        "platform": [
+          "ios",
+          "android"
+        ]
+      }
+    },
+    {
+      "slug": "actor-kit",
+      "title": "Testing Actor Kit's real-time Studio with e2e",
+      "shortTitle": "Actor Kit",
+      "description": "Multi-client and multi-tab scenarios across Durable Object restarts and hibernation, in a TanStack Start app on Cloudflare Workers.",
+      "source": "community",
+      "repository": "https://github.com/actor-kit/actor-kit/tree/91137ae9fc7232ad5ac3d9c4d3e830f78135269e/tests/e2e-agent",
+      "readme": false,
+      "author": {
+        "name": "Actor Kit",
+        "github": "actor-kit"
+      },
+      "license": "MIT",
+      "licenseUrl": "https://github.com/actor-kit/actor-kit/blob/91137ae9fc7232ad5ac3d9c4d3e830f78135269e/LICENSE",
+      "tags": {
+        "framework": [
+          "tanstack-start",
+          "react",
+          "cloudflare-workers"
+        ],
+        "useCase": [
+          "realtime"
+        ],
+        "platform": [
+          "web"
+        ]
+      }
+    },
+    {
+      "slug": "quivr",
+      "title": "Testing the Quivr search demo with e2e",
+      "shortTitle": "Quivr",
+      "description": "Sign-in and feed journeys in Quivr's React search demo, driven by agent steps.",
+      "source": "community",
+      "repository": "https://github.com/The-Vibe-Company/quivr/tree/ec80407fe05828729efb00665d1e026a0a5b1cb2/quivr-search/journeys",
+      "readme": false,
+      "author": {
+        "name": "The Vibe Company",
+        "github": "The-Vibe-Company"
+      },
+      "license": "MIT",
+      "licenseUrl": "https://github.com/The-Vibe-Company/quivr/blob/ec80407fe05828729efb00665d1e026a0a5b1cb2/LICENSE",
+      "tags": {
+        "framework": [
+          "vite",
+          "react"
+        ],
+        "useCase": [
+          "authentication"
+        ],
+        "platform": [
+          "web"
+        ]
+      }
+    },
+    {
+      "slug": "nextjs-ecommerce-template",
+      "title": "Testing a Next.js ecommerce store with e2e",
+      "shortTitle": "Ecommerce template",
+      "description": "Catalog, search, bag, wishlist, account, and admin tests for a Next.js store, with agent steps run through the Claude CLI.",
+      "source": "community",
+      "repository": "https://github.com/MarcosCamara01/ecommerce-template/tree/a99e3c07c7a5c6d920ddb8203712e619fe19957d",
+      "author": {
+        "name": "Marcos Penelas Cámara",
+        "github": "MarcosCamara01"
+      },
+      "license": "MIT",
+      "licenseUrl": "https://github.com/MarcosCamara01/ecommerce-template/blob/a99e3c07c7a5c6d920ddb8203712e619fe19957d/LICENSE",
+      "tags": {
+        "framework": [
+          "nextjs",
+          "react"
+        ],
+        "useCase": [
+          "e-commerce",
+          "authentication"
+        ],
+        "platform": [
+          "web"
+        ]
+      }
+    },
+    {
+      "slug": "radon",
+      "title": "Testing Radon's public site with e2e",
+      "shortTitle": "Radon",
+      "description": "Every public route, navigation, theme, and copy action on Radon's Next.js site, at desktop and mobile sizes, with locators only.",
+      "source": "community",
+      "repository": "https://github.com/joemccann/radon/tree/e3b7788145d5c9e19fe71d5d926b5638b1a7f4a9/site/tester-army",
+      "author": {
+        "name": "Joe McCann",
+        "github": "joemccann"
+      },
+      "license": "MIT OR Apache-2.0",
+      "licenseUrl": "https://github.com/joemccann/radon/blob/e3b7788145d5c9e19fe71d5d926b5638b1a7f4a9/LICENSE",
+      "tags": {
+        "framework": [
+          "nextjs",
+          "react"
+        ],
+        "platform": [
+          "web"
+        ]
+      }
+    },
+    {
+      "slug": "react-native-pager-view",
+      "title": "Testing react-native-pager-view with e2e",
+      "shortTitle": "react-native-pager-view",
+      "description": "Swipe, nesting, and issue regression tests for the pager's example app on iOS simulators and Android emulators, spread across a device pool.",
+      "source": "community",
+      "repository": "https://github.com/callstack/react-native-pager-view/tree/d7f2b522be7960170c92fdd0ff1652b4cea28738/e2e",
+      "author": {
+        "name": "Callstack",
+        "github": "callstack"
+      },
+      "license": "MIT",
+      "licenseUrl": "https://github.com/callstack/react-native-pager-view/blob/d7f2b522be7960170c92fdd0ff1652b4cea28738/LICENSE",
+      "tags": {
+        "framework": [
+          "react-native"
+        ],
+        "platform": [
+          "ios",
+          "android"
+        ]
+      }
+    },
+    {
+      "slug": "xum",
+      "title": "Testing Xum with agent-driven user stories and e2e",
+      "shortTitle": "Xum",
+      "description": "User stories an agent drives through Xum's React UI, in the browser and in its Electron app, with exact checks on the outcome.",
+      "source": "community",
+      "repository": "https://github.com/coder/xum/tree/ad5bc01a0cb23e7f457fef0d9355b13670d5c034/tests/stories",
+      "readme": false,
+      "author": {
+        "name": "Coder",
+        "github": "coder"
+      },
+      "license": "AGPL-3.0",
+      "licenseUrl": "https://github.com/coder/xum/blob/ad5bc01a0cb23e7f457fef0d9355b13670d5c034/LICENSE",
+      "tags": {
+        "framework": [
+          "electron",
+          "react",
+          "vite"
+        ],
+        "platform": [
+          "web",
+          "desktop"
+        ]
+      }
+    },
+    {
+      "slug": "backend-ai-webui",
+      "title": "Testing the Backend.AI WebUI with e2e",
+      "shortTitle": "Backend.AI WebUI",
+      "description": "Sessions, environments, admin settings, and plugins in the Backend.AI WebUI, with agent steps on an OpenAI-compatible model.",
+      "source": "community",
+      "repository": "https://github.com/lablup/backend.ai-webui/tree/8ec417a9c63c7be3e345b1ba50ffb6b8f040ee99/e2e-agent",
+      "readme": false,
+      "author": {
+        "name": "Lablup",
+        "github": "lablup"
+      },
+      "license": "LGPL-3.0",
+      "licenseUrl": "https://github.com/lablup/backend.ai-webui/blob/8ec417a9c63c7be3e345b1ba50ffb6b8f040ee99/LICENSE",
+      "tags": {
+        "framework": [
+          "react"
+        ],
+        "platform": [
+          "web"
+        ]
+      }
+    },
+    {
+      "slug": "builders-hub",
+      "title": "Testing Avalanche Builders Hub with e2e",
+      "shortTitle": "Builders Hub",
+      "description": "Explorer, Academy, docs, and Console tests at desktop and phone sizes, API tests for the MCP endpoint, and in-app browser tests.",
+      "source": "community",
+      "repository": "https://github.com/ava-labs/builders-hub/tree/e422245353468638c94cd10ba4198124e2f7366a/tests/e2e",
+      "author": {
+        "name": "Ava Labs",
+        "github": "ava-labs"
+      },
+      "license": "BSD-3-Clause",
+      "licenseUrl": "https://github.com/ava-labs/builders-hub/blob/e422245353468638c94cd10ba4198124e2f7366a/LICENSE",
+      "tags": {
+        "framework": [
+          "nextjs",
+          "react"
+        ],
+        "useCase": [
+          "api-testing",
+          "mcp"
+        ],
+        "platform": [
+          "web"
+        ]
+      }
+    },
+    {
+      "slug": "webiny",
+      "title": "Testing the Webiny admin with e2e",
+      "shortTitle": "Webiny",
+      "description": "Admin tests that mix locators, agent steps, and REST and GraphQL calls, with agent steps replayed in CI from a committed cache.",
+      "source": "community",
+      "repository": "https://github.com/webiny/webiny-js/tree/296a29edad93362cdf241d093096927d5f4eda76/e2e",
+      "author": {
+        "name": "Webiny",
+        "github": "webiny"
+      },
+      "license": "MIT",
+      "licenseUrl": "https://github.com/webiny/webiny-js/blob/296a29edad93362cdf241d093096927d5f4eda76/LICENSE",
+      "tags": {
+        "framework": [
+          "react"
+        ],
+        "useCase": [
+          "api-testing",
+          "replay-cache"
+        ],
+        "platform": [
+          "web"
+        ]
+      }
+    },
+    {
+      "slug": "solstatus",
+      "title": "Testing SolStatus with e2e",
+      "shortTitle": "SolStatus",
+      "description": "Dashboard, monitor, API, CLI, and library tests against SolStatus's real development stack, a TanStack Start app on Cloudflare Workers.",
+      "source": "community",
+      "repository": "https://github.com/jonbeckman/solstatus/tree/1cd47901393001f9da8b3be783bb5e824a6939a5/tests",
+      "readme": "https://github.com/jonbeckman/solstatus/blob/1cd47901393001f9da8b3be783bb5e824a6939a5/docs/e2e.md",
+      "author": {
+        "name": "Jonathan Beckman",
+        "github": "jonbeckman"
+      },
+      "license": "AGPL-3.0",
+      "licenseUrl": "https://github.com/jonbeckman/solstatus/blob/1cd47901393001f9da8b3be783bb5e824a6939a5/LICENSE",
+      "tags": {
+        "framework": [
+          "tanstack-start",
+          "react",
+          "cloudflare-workers"
+        ],
+        "useCase": [
+          "api-testing"
+        ],
+        "platform": [
+          "web"
+        ]
+      }
+    },
+    {
+      "slug": "playwright-migration",
+      "title": "Migrating a Playwright suite to e2e",
+      "shortTitle": "Playwright migration",
+      "description": "302 API and UI scenarios ported from Playwright for a React training shop, with agent steps on Claude Sonnet, measured costs, and planted faults.",
+      "source": "community",
+      "repository": "https://github.com/slawekradzyminski/tests-e2e/tree/30ca7dfa8a4add7288256e7b7739a64be8899d0f",
+      "author": {
+        "name": "Slawek Radzyminski",
+        "github": "slawekradzyminski"
+      },
+      "license": "NONE",
+      "licenseUrl": "https://choosealicense.com/no-permission/",
+      "tags": {
+        "framework": [
+          "vite",
+          "react"
+        ],
+        "useCase": [
+          "migration",
+          "api-testing",
+          "e-commerce",
+          "authentication"
+        ],
+        "platform": [
+          "web"
+        ]
+      }
+    },
+    {
+      "slug": "omadeck",
+      "title": "Testing OmaDeck's phone deck with e2e",
+      "shortTitle": "OmaDeck",
+      "description": "A Python-served phone deck tested in a phone-sized browser, with fake hyprctl and wtype recording what each tap sends to the desktop.",
+      "source": "community",
+      "repository": "https://github.com/Mohsintl/omadeck/tree/a022008c60f6d2689e3283d33a099755b4090b87/e2e",
+      "author": {
+        "name": "Mohsin Mohammed T L",
+        "github": "Mohsintl"
+      },
+      "license": "Apache-2.0",
+      "licenseUrl": "https://github.com/Mohsintl/omadeck/blob/a022008c60f6d2689e3283d33a099755b4090b87/LICENSE",
+      "tags": {
+        "framework": [
+          "python"
+        ],
+        "platform": [
+          "web"
+        ]
+      }
+    },
+    {
+      "slug": "automation-exercise",
+      "title": "Testing e-commerce flows on Automation Exercise with e2e",
+      "shortTitle": "Automation Exercise",
+      "description": "Navigation, product catalog search, and cart validation journeys for the Automation Exercise store, tested with locators.",
+      "source": "community",
+      "repository": "https://github.com/Mohsintl/e2e-automation-exercise/tree/b75be5340bad9f6d9566523b0ac7a6bd55feba2e",
+      "author": {
+        "name": "Tingri Lohar Mohammed Mohsin",
+        "github": "Mohsintl"
+      },
+      "license": "MIT",
+      "licenseUrl": "https://github.com/Mohsintl/e2e-automation-exercise/blob/b75be5340bad9f6d9566523b0ac7a6bd55feba2e/LICENSE",
+      "tags": {
+        "framework": [
+          "nodejs"
+        ],
+        "useCase": [
+          "e-commerce"
+        ],
+        "platform": [
+          "web"
+        ]
+      }
+    },
+    {
+      "slug": "mytimetable",
+      "title": "Testing a drag-and-drop timetable planner with e2e",
+      "shortTitle": "MyTimetable",
+      "description": "Course search, enrolment numbers, and dragging classes between time slots in a Vite and React timetable planner, tested with locators and the agent.",
+      "source": "community",
+      "repository": "https://github.com/samanyudas/mytimetable/tree/12e115b673c4a964176288caae7b1f386f18c467/e2e",
+      "author": {
+        "name": "Samanyu Das",
+        "github": "samanyudas"
+      },
+      "license": "MIT",
+      "licenseUrl": "https://github.com/samanyudas/mytimetable/blob/12e115b673c4a964176288caae7b1f386f18c467/LICENSE",
+      "tags": {
+        "framework": [
+          "vite",
+          "react"
+        ],
+        "useCase": [
+          "drag-and-drop"
+        ],
+        "platform": [
+          "web"
+        ]
+      }
+    },
+    {
+      "slug": "langgraph-mcp-isolation",
+      "title": "Running isolated e2e MCP sessions from LangGraph",
+      "shortTitle": "LangGraph + MCP",
+      "description": "Two isolated browser sessions coordinated by a compiled Python LangGraph, with exception and cancellation cleanup over stdio MCP.",
+      "source": "community",
+      "repository": "https://github.com/jxnxts/e2e-langgraph-mcp-example/tree/ab80514b5d35c47124e06efc48a7ab658062403c",
+      "author": {
+        "name": "Jonatas Soares",
+        "github": "jxnxts"
+      },
+      "license": "Apache-2.0",
+      "tags": {
+        "framework": [
+          "python",
+          "nodejs"
+        ],
+        "useCase": [
+          "test-isolation",
+          "mcp"
+        ],
+        "platform": [
+          "web"
+        ]
+      }
+    },
+    {
+      "slug": "remote-mcp-http",
+      "title": "Serving e2e MCP over Streamable HTTP for trusted runs",
+      "shortTitle": "Remote MCP over HTTP",
+      "description": "Experimental bridge from MCP Streamable HTTP to the e2e mcp stdio server for trusted runs, with per-principal sessions, run_tests and Docker Compose. No TLS, OAuth, or tenant isolation.",
+      "source": "community",
+      "repository": "https://github.com/jxnxts/e2e-remote-mcp-example/tree/a8d437c3869ac17520c81cce8111d24f3067c8be/contrib/community/docker-remote-mcp",
+      "author": {
+        "name": "Jonatas Soares",
+        "github": "jxnxts"
+      },
+      "license": "Apache-2.0",
+      "licenseUrl": "https://github.com/jxnxts/e2e-remote-mcp-example/blob/a8d437c3869ac17520c81cce8111d24f3067c8be/contrib/community/docker-remote-mcp/LICENSE",
+      "tags": {
+        "framework": [
+          "nodejs"
+        ],
+        "useCase": [
+          "mcp"
+        ],
+        "platform": [
+          "web"
+        ]
+      }
+    },
+    {
+      "slug": "ui-sdk-agent-bridge",
+      "title": "Driving a UI SDK app through its agent bridge with e2e",
+      "shortTitle": "UI SDK agent bridge",
+      "description": "A music app built with UI SDK, tested by the built-in agent and by a custom executor that uses the UI SDK agent bridge, with both runs measured.",
+      "source": "community",
+      "repository": "https://github.com/forever8896/ricochet/tree/ed7b9073c532b6ffef18528a7722e4e28e8c5800",
+      "author": {
+        "name": "Kilian Valdman",
+        "github": "forever8896"
+      },
+      "license": "MIT",
+      "licenseUrl": "https://github.com/forever8896/ricochet/blob/ed7b9073c532b6ffef18528a7722e4e28e8c5800/LICENSE",
+      "tags": {
+        "framework": [
+          "vite",
+          "react"
+        ],
+        "useCase": [
+          "custom-executors"
+        ],
+        "platform": [
+          "web"
+        ]
+      }
+    },
+    {
+      "slug": "boat-sandbox-browsers",
+      "title": "Running e2e web tests in Chrome on Boat sandboxes",
+      "shortTitle": "Boat sandbox browsers",
+      "description": "A browser provider that leases Chrome on a Boat sandbox per worker and forwards localhost ports into it, with an example app and three tests run on three sandboxes.",
+      "source": "community",
+      "repository": "https://github.com/forever8896/e2e-boat/tree/30ab227cb8bb183ddffeb97dec5069e3c891d8af",
+      "author": {
+        "name": "Kilian Valdman",
+        "github": "forever8896"
+      },
+      "license": "Apache-2.0",
+      "licenseUrl": "https://github.com/forever8896/e2e-boat/blob/30ab227cb8bb183ddffeb97dec5069e3c891d8af/LICENSE",
+      "tags": {
+        "framework": [
+          "nodejs"
+        ],
+        "useCase": [
+          "cloud-browsers"
+        ],
+        "platform": [
+          "web"
+        ]
+      }
+    },
+    {
+      "slug": "openrouter-agent-form",
+      "title": "Testing a service request form with one agent step on OpenRouter",
+      "shortTitle": "OpenRouter agent step",
+      "description": "A synthetic Portuguese service form filled by locators, submitted by one agent.act step on an OpenRouter model you pick, and checked by locators. Offline tests cover provider errors and key redaction.",
+      "source": "community",
+      "repository": "https://github.com/jxnxts/e2e-openrouter-service-form/tree/28498de1599352011097e4b72ddb31caa03f4891",
+      "author": {
+        "name": "Jonatas Soares",
+        "github": "jxnxts"
+      },
+      "license": "Apache-2.0",
+      "tags": {
+        "framework": [
+          "nodejs"
+        ],
+        "platform": [
+          "web"
+        ]
+      }
+    },
+    {
+      "slug": "t3-code",
+      "title": "Testing T3 Code's web, desktop, and mobile apps with e2e",
+      "shortTitle": "T3 Code",
+      "description": "Over a hundred regression scenarios for T3 Code's React app and its iOS client, each one a bug reproduced as a test.",
+      "source": "community",
+      "repository": "https://github.com/pingdotgg/t3code/tree/1bc44f2732ce0a24c0608626d59409f1a0893db4/scripts/scenarios",
+      "readme": false,
+      "author": {
+        "name": "Ping.gg",
+        "github": "pingdotgg"
+      },
+      "license": "MIT",
+      "licenseUrl": "https://github.com/pingdotgg/t3code/blob/1bc44f2732ce0a24c0608626d59409f1a0893db4/LICENSE",
+      "tags": {
+        "framework": [
+          "react",
+          "vite",
+          "electron"
+        ],
+        "platform": [
+          "web",
+          "ios"
+        ]
+      }
+    },
+    {
+      "slug": "rocket-chat-react-native",
+      "title": "Testing Rocket.Chat's React Native app with e2e",
+      "shortTitle": "Rocket.Chat",
+      "description": "Onboarding, rooms, deep links, and admin flows of the Rocket.Chat mobile app, on an iOS simulator and an Android emulator.",
+      "source": "community",
+      "repository": "https://github.com/RocketChat/Rocket.Chat.ReactNative/tree/776c0681c6b76c6ea3059ef6755265f32cada088/e2e",
+      "author": {
+        "name": "Rocket.Chat",
+        "github": "RocketChat"
+      },
+      "license": "MIT",
+      "licenseUrl": "https://github.com/RocketChat/Rocket.Chat.ReactNative/blob/776c0681c6b76c6ea3059ef6755265f32cada088/LICENSE",
+      "tags": {
+        "framework": [
+          "react-native"
+        ],
+        "useCase": [
+          "deep-links"
+        ],
+        "platform": [
+          "ios",
+          "android"
+        ]
+      }
+    },
+    {
+      "slug": "app-store-screenshots",
+      "title": "Testing the App Store Screenshots editor template with e2e",
+      "shortTitle": "App Store Screenshots",
+      "description": "The Next.js editor template behind an AI skill for App Store screenshots, tested in Google Chrome.",
+      "source": "community",
+      "repository": "https://github.com/ParthJadhav/app-store-screenshots/tree/e889033b68f418952cc65ba897fe2b1ec63d1564/skills/app-store-screenshots/template",
+      "author": {
+        "name": "Parth Jadhav",
+        "github": "ParthJadhav"
+      },
+      "license": "MIT",
+      "licenseUrl": "https://github.com/ParthJadhav/app-store-screenshots/blob/e889033b68f418952cc65ba897fe2b1ec63d1564/LICENSE",
+      "tags": {
+        "framework": [
+          "nextjs",
+          "react"
+        ],
+        "platform": [
+          "web"
+        ]
+      }
+    },
+    {
+      "slug": "dashi-taskboard",
+      "title": "Testing the Dashi task board with e2e",
+      "shortTitle": "Dashi Taskboard",
+      "description": "Projects, issue filters, and the board, list, and Gantt views of an embeddable React task board, against a local server.",
+      "source": "community",
+      "repository": "https://github.com/chuspeeism/dashi-taskboard/tree/bc25451c5c49a14abb6c4e8250b62c626b007f8a/tests",
+      "readme": false,
+      "author": {
+        "name": "Dashi AI Lab",
+        "github": "chuspeeism"
+      },
+      "license": "Apache-2.0",
+      "licenseUrl": "https://github.com/chuspeeism/dashi-taskboard/blob/bc25451c5c49a14abb6c4e8250b62c626b007f8a/LICENSE",
+      "tags": {
+        "framework": [
+          "react",
+          "vite"
+        ],
+        "platform": [
+          "web"
+        ]
+      }
+    },
+    {
+      "slug": "tiez-clipboard",
+      "title": "Testing TieZ's clipboard UI with a mocked Tauri backend",
+      "shortTitle": "TieZ",
+      "description": "The real React UI of a Tauri clipboard manager run in a browser, with tests asserting the calls it sends to a mocked backend.",
+      "source": "community",
+      "repository": "https://github.com/jimuzhe/tiez-clipboard/tree/bb96eececaf941dc09df73199280f114c2182c5d/e2e",
+      "author": {
+        "name": "LongDz",
+        "github": "jimuzhe"
+      },
+      "license": "GPL-3.0",
+      "licenseUrl": "https://github.com/jimuzhe/tiez-clipboard/blob/bb96eececaf941dc09df73199280f114c2182c5d/LICENSE",
+      "tags": {
+        "framework": [
+          "react",
+          "vite"
+        ],
+        "platform": [
+          "web"
+        ]
+      }
+    },
+    {
+      "slug": "idonthavespotify",
+      "title": "Testing I Don't Have Spotify's link conversion with e2e",
+      "shortTitle": "I Don't Have Spotify",
+      "description": "Converting a music link between streaming services at desktop and phone widths, with every provider API served from fixtures.",
+      "source": "community",
+      "repository": "https://github.com/sjdonado/idonthavespotify/tree/e65bca26d53712bdf5be4f0cae62fb9c2602fcd0/e2e",
+      "readme": false,
+      "author": {
+        "name": "Juan Rodriguez Donado",
+        "github": "sjdonado"
+      },
+      "license": "MIT",
+      "licenseUrl": "https://github.com/sjdonado/idonthavespotify/blob/e65bca26d53712bdf5be4f0cae62fb9c2602fcd0/LICENSE",
+      "tags": {
+        "framework": [
+          "nodejs"
+        ],
+        "platform": [
+          "web"
+        ]
+      }
+    },
+    {
+      "slug": "easywatermark",
+      "title": "Testing EasyWatermark's Android edit and export with e2e",
+      "shortTitle": "EasyWatermark",
+      "description": "An agent watermarks a photo and exports it in a native Android app on an emulator, with screenshots after each assertion.",
+      "source": "community",
+      "repository": "https://github.com/rosuH/EasyWatermark/tree/46c1808189a4218080af3f26138850a0ad1bc55d/tests/testmap/runner",
+      "author": {
+        "name": "rosuH",
+        "github": "rosuH"
+      },
+      "license": "MIT",
+      "licenseUrl": "https://github.com/rosuH/EasyWatermark/blob/46c1808189a4218080af3f26138850a0ad1bc55d/LICENSE",
+      "tags": {
+        "framework": [
+          "jetpack-compose"
+        ],
+        "platform": [
+          "android"
+        ]
+      }
+    },
+    {
+      "slug": "gustobot",
+      "title": "Testing GustoBot's knowledge Q&A app with e2e",
+      "shortTitle": "GustoBot",
+      "description": "Chat, conversation history, the graph explorer, and the admin pages of a Vue app for knowledge-graph question answering.",
+      "source": "community",
+      "repository": "https://github.com/skygazer42/GustoBot/tree/246b846e1a2cad0d6c068832a345e2049abe0297/web/tests",
+      "readme": false,
+      "author": {
+        "name": "skygazer42",
+        "github": "skygazer42"
+      },
+      "license": "Apache-2.0",
+      "licenseUrl": "https://github.com/skygazer42/GustoBot/blob/246b846e1a2cad0d6c068832a345e2049abe0297/LICENSE",
+      "tags": {
+        "framework": [
+          "vue",
+          "vite"
+        ],
+        "useCase": [
+          "ai-chat"
+        ],
+        "platform": [
+          "web"
+        ]
+      }
+    },
+    {
+      "slug": "react-native-naver-map",
+      "title": "Testing react-native-naver-map with e2e",
+      "shortTitle": "react-native-naver-map",
+      "description": "Map views, marker clustering, info windows, and a failed API key in the library's example app, on iOS and Android.",
+      "source": "community",
+      "repository": "https://github.com/mym0404/react-native-naver-map/tree/17ac3d128f4613fac2db8e5a5b085ce992bc1894/e2e",
+      "readme": false,
+      "author": {
+        "name": "MJ Studio",
+        "github": "mym0404"
+      },
+      "license": "MIT",
+      "licenseUrl": "https://github.com/mym0404/react-native-naver-map/blob/17ac3d128f4613fac2db8e5a5b085ce992bc1894/LICENSE",
+      "tags": {
+        "framework": [
+          "react-native"
+        ],
+        "platform": [
+          "ios",
+          "android"
+        ]
+      }
+    },
+    {
+      "slug": "react-native-kakao",
+      "title": "Testing react-native-kakao with e2e",
+      "shortTitle": "react-native-kakao",
+      "description": "Share, sign-in errors, channel URLs, and navigation screens of the Kakao SDK's example app, on iOS and Android.",
+      "source": "community",
+      "repository": "https://github.com/mym0404/react-native-kakao/tree/871d7469a6662baade6253b9cdc49763b883efff/script/e2e",
+      "readme": false,
+      "author": {
+        "name": "MJ Studio",
+        "github": "mym0404"
+      },
+      "license": "MIT",
+      "licenseUrl": "https://github.com/mym0404/react-native-kakao/blob/871d7469a6662baade6253b9cdc49763b883efff/LICENSE",
+      "tags": {
+        "framework": [
+          "react-native"
+        ],
+        "platform": [
+          "ios",
+          "android"
+        ]
+      }
+    },
+    {
+      "slug": "vibestart",
+      "title": "Testing vibestart's generated full-stack apps with e2e",
+      "shortTitle": "vibestart",
+      "description": "The e2e test templates vibestart adds to a generated TypeScript app: home, auth, account, health, and hydration checks.",
+      "source": "community",
+      "repository": "https://github.com/VinkyDev/vibestart/tree/8565902dfdd3d1d2530a46f8051cd038bfba7d04/packages/integrations/templates/testing/e2e",
+      "readme": false,
+      "author": {
+        "name": "Vinky",
+        "github": "VinkyDev"
+      },
+      "license": "MIT",
+      "licenseUrl": "https://github.com/VinkyDev/vibestart/blob/8565902dfdd3d1d2530a46f8051cd038bfba7d04/LICENSE",
+      "tags": {
+        "framework": [
+          "tanstack-start",
+          "nextjs",
+          "react"
+        ],
+        "useCase": [
+          "authentication"
+        ],
+        "platform": [
+          "web"
+        ]
+      }
+    },
+    {
+      "slug": "codexmate",
+      "title": "Testing Codexmate's web dashboard with e2e",
+      "shortTitle": "Codexmate",
+      "description": "Navigation, settings tabs, language switching, and a rejected visit without a token, at a desktop and a compact viewport.",
+      "source": "community",
+      "repository": "https://github.com/SakuraByteCore/codexmate/tree/7424707b538fd37ce7395ae01da20715c7f66208/tests/e2e-browser",
+      "readme": false,
+      "author": {
+        "name": "SakuraByteCore",
+        "github": "SakuraByteCore"
+      },
+      "license": "Apache-2.0",
+      "licenseUrl": "https://github.com/SakuraByteCore/codexmate/blob/7424707b538fd37ce7395ae01da20715c7f66208/LICENSE",
+      "tags": {
+        "framework": [
+          "nodejs"
+        ],
+        "platform": [
+          "web"
+        ]
+      }
+    },
+    {
+      "slug": "tidytv",
+      "title": "Testing TidyTV's Play Store screenshot editor with e2e",
+      "shortTitle": "TidyTV",
+      "description": "The Next.js editor that builds TidyTV's Play Store screenshots, tested in Google Chrome.",
+      "source": "community",
+      "repository": "https://github.com/jolan94/tidytv/tree/ed2067d0836f52bb8b839347bfa7bbcf165b2710/tools/playstore-shots",
+      "author": {
+        "name": "Joe Jeyaseelan",
+        "github": "jolan94"
+      },
+      "license": "MIT",
+      "licenseUrl": "https://github.com/jolan94/tidytv/blob/ed2067d0836f52bb8b839347bfa7bbcf165b2710/LICENSE",
+      "tags": {
+        "framework": [
+          "nextjs",
+          "react"
+        ],
+        "platform": [
+          "web"
+        ]
+      }
+    },
+    {
+      "slug": "bbplayer",
+      "title": "Testing BBPlayer's mobile app with e2e",
+      "shortTitle": "BBPlayer",
+      "description": "A smoke test and a regular listening flow of an Expo media player, on Android and iOS.",
+      "source": "community",
+      "repository": "https://github.com/bbplayer-app/BBPlayer/tree/ae847fbca02d906a098b3defed1f12e1ce0ce3eb/tests/mobile",
+      "readme": false,
+      "author": {
+        "name": "BBPlayer",
+        "github": "bbplayer-app"
+      },
+      "license": "MIT",
+      "licenseUrl": "https://github.com/bbplayer-app/BBPlayer/blob/ae847fbca02d906a098b3defed1f12e1ce0ce3eb/LICENSE",
+      "tags": {
+        "framework": [
+          "expo",
+          "react-native"
+        ],
+        "platform": [
+          "android",
+          "ios"
+        ]
+      }
+    }
+  ]
+}

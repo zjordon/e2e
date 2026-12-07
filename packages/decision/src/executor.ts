@@ -5,12 +5,13 @@ import { ConfigurationError } from 'e2e/engine';
 import { decide, requireDecide, type Decision } from './decide.ts';
 import { perform, type Action } from './dispatch.ts';
 import { actionSpace, type ActionSpace, type Control, type Element, type Operation, type Target } from './elements.ts';
-import { PointLocator } from './locator.ts';
-import type { Screenshot } from './overlay.ts';
+import { PointLocator, type Aim } from './locator.ts';
+import { checkModel, checkProviderOptions } from './model.ts';
+import type { Point, Screenshot } from './overlay.ts';
 import { nonSecretParams } from './params.ts';
 import { describe, gated, invalid, need, pick, verdictOf, type Gates, type Verdict } from './picks.ts';
 import { assertionRequest, completionRequest, operationRequest, targetRequest, type DecisionRequest, type HistoryEntry } from './questions.ts';
-import { askText, PATHS, TARGET, TEXT, type Ask, type FieldInput } from './text.ts';
+import { askText, DRAWN_FIELD, PATHS, TARGET, TEXT, type Ask, type FieldInput } from './text.ts';
 import type { DecisionExecutorOptions } from './types.ts';
 /** Error codes the runtime owns: rethrown untouched, never absorbed as history. */
 const RUNTIME_CODES = new Set(['STEP_BUDGET_EXHAUSTED', 'STEP_TIMEOUT', 'CANCELLED']);
@@ -21,15 +22,13 @@ export function decisionExecutor(options: DecisionExecutorOptions): StepExecutor
   if (typeof options !== 'object' || options === null) {
     throw new ConfigurationError('INVALID_CONFIG', `decisionExecutor() takes an options object; ${EXAMPLE}`);
   }
-  requireDecide();
-  checkModel(options.model);
+  requireDecide('decisionExecutor');
+  checkModel(options.model, { caller: 'decisionExecutor', questionType: 'choice', example: EXAMPLE });
   const gates: Gates = { minProbability: options.minProbability ?? 0, minConfidence: options.minConfidence ?? 0 };
   if (!inUnit(gates.minProbability) || !inUnit(gates.minConfidence)) {
     throw new ConfigurationError('INVALID_CONFIG', 'decisionExecutor({ minProbability, minConfidence }) must be between 0 and 1');
   }
-  if (options.providerOptions !== undefined && !isOptionsRecord(options.providerOptions)) {
-    throw new ConfigurationError('INVALID_CONFIG', 'decisionExecutor({ providerOptions }) maps provider names to option objects, e.g. { gateway: { zeroDataRetention: true } }');
-  }
+  checkProviderOptions(options.providerOptions, 'decisionExecutor');
   if (options.vision !== undefined && typeof options.vision !== 'boolean') {
     throw new ConfigurationError('INVALID_CONFIG', 'decisionExecutor({ vision }) must be a boolean');
   }
@@ -47,44 +46,6 @@ export function decisionExecutor(options: DecisionExecutorOptions): StepExecutor
 }
 /** How a valid model reads, for every model error. */
 const EXAMPLE = "pass an AI SDK decision model, e.g. decisionExecutor({ model: typeSafeAi.decisionModel('jev-latest') })";
-/**
- * Rejects anything the AI SDK cannot decide with, at config load: a model id
- * string, a language model, or a decision model that cannot answer `choice`.
- */
-function checkModel(model: unknown): void {
-  if (typeof model === 'function') {
-    throw new ConfigurationError('INVALID_CONFIG', `decisionExecutor({ model }) got a function, not a model; call it with a model id, ${EXAMPLE}`);
-  }
-  if (typeof model !== 'object' || model === null) {
-    const got = typeof model === 'string' ? `the string ${JSON.stringify(model)}` : String(model);
-    throw new ConfigurationError('INVALID_CONFIG', `decisionExecutor({ model }) got ${got}; ${EXAMPLE}`);
-  }
-  const fields = model as Record<string, unknown>;
-  const name = `${String(fields['provider'])}/${String(fields['modelId'])}`;
-  if (typeof fields['doDecide'] !== 'function' && typeof fields['doEvaluate'] !== 'function') {
-    const kind = typeof fields['doGenerate'] === 'function' ? `the language model ${name}` : 'an object that is not a decision model';
-    throw new ConfigurationError('INVALID_CONFIG', `decisionExecutor({ model }) got ${kind}; ${EXAMPLE}`);
-  }
-  if (fields['specificationVersion'] !== 'v4') {
-    throw new ConfigurationError(
-      'INVALID_CONFIG',
-      `decisionExecutor({ model }) got ${name}, a ${String(fields['specificationVersion'])} model; the AI SDK decides with v4 decision models`,
-    );
-  }
-  const supported = fields['supportedQuestionTypes'];
-  if (!Array.isArray(supported) || !supported.includes('choice')) {
-    throw new ConfigurationError('INVALID_CONFIG', `decisionExecutor({ model }) got ${name}, which does not answer choice questions`);
-  }
-}
-/** A plain object whose every value is a plain object: the shape the AI SDK takes as providerOptions. */
-function isOptionsRecord(value: unknown): boolean {
-  const isRecord = (v: unknown): boolean => {
-    if (typeof v !== 'object' || v === null) return false;
-    const prototype: unknown = Object.getPrototypeOf(v);
-    return prototype === Object.prototype || prototype === null;
-  };
-  return isRecord(value) && Object.values(value as object).every(isRecord);
-}
 function inUnit(value: number): boolean {
   return Number.isFinite(value) && value >= 0 && value <= 1;
 }
@@ -126,6 +87,7 @@ class Step {
   private readonly locates: boolean;
   private readonly locator: PointLocator;
   private previousFingerprint: string | undefined;
+  private origin: string | undefined;
   /** The turn of the last action taken, settled by the next observation. */
   private pendingTurn: StepTurn | undefined;
   private rejectedTerminals = 0;
@@ -150,21 +112,17 @@ class Step {
       this.attach();
     }
   }
-  /** Whether this step may show pixels: vision is on and no secret has been filled in the attempt. */
-  private get pixelsAllowed(): boolean {
-    return this.vision && !this.ctx.pixelsTainted;
-  }
   /**
    * A fresh look: the tree, and masked pixels when allowed. `typing` keeps a
    * filled field's row for verdict views.
    */
   private async view(typing: boolean): Promise<View> {
-    const observation = await this.ctx.observe({ tree: true, pixels: this.pixelsAllowed });
+    const observation = await this.ctx.observe({ tree: true, pixels: this.vision });
     const path = observation.path ?? '';
-    const screenshot = this.pixelsAllowed ? observation.pixels : undefined;
+    const screenshot = this.vision ? observation.pixels : undefined;
     const tree = observation.tree;
     if (observation.treeUnavailable || tree === undefined || emptyTree(observation)) return { path, space: undefined, screenshot };
-    const base = { path, viewport: observation.viewport, tree };
+    const base = { path, viewport: observation.viewport, tree, keyboardVisible: observation.keyboardVisible };
     const seen = screenshot === undefined ? base : { ...base, pixels: screenshot, locates: this.locates };
     return { path, space: actionSpace(this.ctx, seen, typing), screenshot };
   }
@@ -221,9 +179,10 @@ class Step {
   private async act(): Promise<StepVerdict> {
     for (;;) {
       const view = await this.view(this.canType);
+      this.origin ??= view.path;
       if (view.space === undefined) return blocked('A complete semantic observation is required.');
       const acting: Acting = { ...view, space: view.space };
-      this.settle(acting);
+      await this.settle(acting);
       if (stalled(this.history)) return blocked('Three actions in a row failed or changed nothing on screen.');
       const decided = await this.ask(operationRequest(this.ctx, acting.space, this.history, acting.path));
       if (decided === undefined) return blocked(this.budgetMessage());
@@ -249,7 +208,7 @@ class Step {
    * goes on its turn and its history entry, and the locator learns whether
    * a point tap landed.
    */
-  private settle({ space, screenshot }: Acting): void {
+  private async settle({ space, screenshot }: Acting): Promise<void> {
     const changed = space.fingerprint !== this.previousFingerprint;
     this.previousFingerprint = space.fingerprint;
     if (this.pendingTurn !== undefined) {
@@ -258,7 +217,7 @@ class Step {
     }
     const previous = this.history.at(-1);
     if (previous !== undefined) this.history[this.history.length - 1] = { ...previous, pageChanged: changed };
-    this.locator.settle(screenshot);
+    await this.locator.settle(screenshot);
   }
   /**
    * Turns the chosen operation into an action: a control as is, a point
@@ -274,6 +233,7 @@ class Step {
     const operation = space.operation(op.choice);
     if (operation === undefined) throw invalid('The decision model chose an unavailable operation.');
     if (operation === 'tap_at') return this.prepareTapAt(view);
+    if (operation === 'type_at') return this.prepareTypeAt(view);
     const group = space.targets.get(operation);
     if (group === undefined) throw invalid('The decision model chose an unavailable operation.');
     // The target depends on the operation: its own request, after the operation settled.
@@ -321,17 +281,33 @@ class Step {
     }
   }
   /** A point tap: the text model names the drawn control, the locator finds it or recalls where it last landed. */
-  private async prepareTapAt({ space, screenshot, path }: Acting): Promise<Next> {
-    if (screenshot === undefined) throw invalid('The decision model chose tap_at with no screenshot.');
-    const named = await this.askText(TARGET, 'tap_at', space.pageText);
+  private async prepareTapAt(view: Acting): Promise<Next> {
+    if (view.screenshot === undefined) throw invalid('The decision model chose tap_at with no screenshot.');
+    const named = await this.askText(TARGET, 'tap_at', view.space.pageText);
     if (named === undefined) return { verdict: blocked(this.budgetMessage()) };
-    const wanted = named.target;
-    const point = this.locator.known(path, wanted) ?? (await this.locator.locate(screenshot, path, wanted));
+    const found = await this.pointFor(view, view.screenshot, named.target, 'control');
+    if ('verdict' in found) return found;
+    const label = `tap ${named.target} at (${found.x}, ${found.y})`;
+    return { action: { operation: 'tap_at', point: found }, label, description: label };
+  }
+  /** A drawn field fill: the text model names the field and its value, the locator finds the field to tap and type into. */
+  private async prepareTypeAt(view: Acting): Promise<Next> {
+    if (view.screenshot === undefined) throw invalid('The decision model chose type_at with no screenshot.');
+    const named = await this.askText(DRAWN_FIELD, 'type_at', view.space.pageText);
+    if (named === undefined) return { verdict: blocked(this.budgetMessage()) };
+    if (named.text === null || named.text === '') return { skip: named.target, because: 'no value for this field' };
+    const found = await this.pointFor(view, view.screenshot, named.target, 'field');
+    if ('verdict' in found) return found;
+    const label = `type into ${named.target} at (${found.x}, ${found.y})`;
+    return { action: { operation: 'type_at', point: found, text: named.text }, label, description: label, typed: named.text };
+  }
+  /** Where a drawn control is: recalled from a tap that landed, or located afresh, and recorded for the next look to settle. */
+  private async pointFor({ path }: Acting, screenshot: Screenshot, wanted: string, aim: Aim): Promise<Point | { verdict: StepVerdict }> {
+    const point = this.locator.known(path, wanted, aim) ?? (await this.locator.locate(screenshot, path, wanted, aim));
     if (point === undefined) return { verdict: blocked(this.budgetMessage()) };
     if ('uncertain' in point) return { verdict: blocked(`The tap point is uncertain (${point.uncertain}).`) };
-    this.locator.tapped(path, wanted, point, screenshot);
-    const label = `tap ${wanted} at (${point.x}, ${point.y})`;
-    return { action: { operation: 'tap_at', point }, label, description: label };
+    await this.locator.tapped(path, wanted, aim, point, screenshot);
+    return point;
   }
   /**
    * Performs a prepared action and records the turn and the history entry.
@@ -361,7 +337,7 @@ class Step {
   private async terminalCheck(claim: 'done' | 'failed'): Promise<StepVerdict | undefined> {
     const { path, space, screenshot } = await this.view(true);
     if (space === undefined) return this.rejectClaim(claim, 'incomplete observation');
-    const answers = await this.ask(completionRequest(this.ctx, space, this.history, path, screenshot));
+    const answers = await this.ask(completionRequest(this.ctx, space, this.history, path, screenshot, this.origin));
     if (answers === undefined) return blocked(this.budgetMessage());
     const evidence = describe(need(answers.verdict, 'verdict'));
     const settled = verdictOf(answers.verdict, this.gates);

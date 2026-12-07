@@ -1,13 +1,15 @@
 import { describe, expect, it } from 'vitest';
+import type { LocatorExpression } from '@e2e-dev/core/lib/engine/surface';
 import {
   describeExpression,
   expressionHints,
   filterExpression,
+  filterSpine,
   indexExpression,
   roleQuery,
   testIdQuery,
   textQuery,
-} from '../../src/locator/expression.ts';
+} from '@e2e-dev/core/lib/locator/expression';
 
 describe('locator expressions', () => {
   it('builds role queries with name and states', () => {
@@ -49,6 +51,19 @@ describe('locator expressions', () => {
     );
   });
 
+  it('renders level, states, and exact: false, so locators that differ by one option read apart', () => {
+    expect(describeExpression(roleQuery('heading', { level: 2 }, undefined))).toBe('getByRole("heading", level: 2)');
+    expect(describeExpression(roleQuery('checkbox', { name: 'Agree', checked: false }, undefined))).toBe(
+      'getByRole("checkbox", name: "Agree", checked: false)',
+    );
+    expect(describeExpression(roleQuery('button', { name: 'Save', exact: false, pressed: true, disabled: false }, undefined))).toBe(
+      'getByRole("button", name: "Save", exact: false, disabled: false, pressed: true)',
+    );
+    expect(describeExpression(textQuery('text', 'Pro', { exact: false }, undefined))).toBe('getByText("Pro", exact: false)');
+    expect(describeExpression(textQuery('text', /pro/i, { exact: false }, undefined))).toBe('getByText(/pro/i)');
+    expect(describeExpression(roleQuery('button', { name: 'Save' }, undefined))).toBe('getByRole("button", name: "Save")');
+  });
+
   it('scopes queries under a parent expression', () => {
     const scope = testIdQuery('card', undefined, undefined);
     const expression = textQuery('text', 'Pro', undefined, scope);
@@ -57,7 +72,44 @@ describe('locator expressions', () => {
 
   it('rejects empty filters', () => {
     const source = testIdQuery('card', undefined, undefined);
-    expect(() => filterExpression(source, {})).toThrow(/hasText and\/or has/);
+    expect(() => filterExpression(source, {})).toThrow(/hasText, hasNotText, has, and\/or hasNot/);
+  });
+
+  it('lists every prefix of a filtered chain, innermost first', () => {
+    const base = roleQuery('listitem', undefined, undefined);
+    const first = filterExpression(base, { hasText: 'Order' });
+    const second = filterExpression(first, { has: roleQuery('button', undefined, undefined) });
+    expect(filterSpine(second)).toEqual([base, first, second]);
+  });
+
+  it('follows an index step between filters', () => {
+    const base = roleQuery('listitem', undefined, undefined);
+    const filtered = filterExpression(base, { hasText: 'Order' });
+    const indexed = indexExpression(filtered, 'first');
+    const chained = filterExpression(indexed, { hasText: '1042' });
+    expect(filterSpine(chained)).toEqual([base, filtered, indexed, chained]);
+  });
+
+  it('is empty without a filter step', () => {
+    const base = roleQuery('listitem', undefined, undefined);
+    expect(filterSpine(base)).toEqual([]);
+    expect(filterSpine(indexExpression(base, 0))).toEqual([]);
+    expect(filterSpine(textQuery('text', 'Pro', undefined, undefined))).toEqual([]);
+  });
+
+  it('is empty for a union of chains', () => {
+    const base = roleQuery('listitem', undefined, undefined);
+    const filtered = filterExpression(base, { hasText: 'Order' });
+    const union: LocatorExpression = { kind: 'union', left: filtered, right: base };
+    expect(filterSpine(union)).toEqual([]);
+  });
+
+  it('treats a union as a single base to count once, never descending into its sides', () => {
+    const base = roleQuery('listitem', undefined, undefined);
+    const other = roleQuery('button', undefined, undefined);
+    const union: LocatorExpression = { kind: 'union', left: base, right: other };
+    const filtered = filterExpression(union, { hasText: 'Order' });
+    expect(filterSpine(filtered)).toEqual([union, filtered]);
   });
 
   it('rejects negative and fractional nth indices', () => {
@@ -100,6 +152,13 @@ describe('locator expressions', () => {
     );
   });
 
+  it('describeExpression renders a scoped selector after its scope', () => {
+    const scope = roleQuery('row', { name: 'Ada' }, undefined);
+    expect(describeExpression({ kind: 'selector', selector: 'td.price', scope })).toBe(
+      'getByRole("row", name: "Ada") >> locator("td.price")',
+    );
+  });
+
   it('describeExpression renders a has filter with the inner locator, after hasText when both are set', () => {
     const inner = roleQuery('button', { name: 'Remove' }, undefined);
     const source = roleQuery('listitem', undefined, undefined);
@@ -108,6 +167,17 @@ describe('locator expressions', () => {
     );
     expect(describeExpression(filterExpression(source, { hasText: 'Pro', has: inner }))).toBe(
       'getByRole("listitem").filter({ hasText: "Pro", has: getByRole("button", name: "Remove") })',
+    );
+  });
+
+  it('describeExpression renders a hasNot filter with the inner locator, after has when both are set', () => {
+    const inner = roleQuery('button', { name: 'Remove' }, undefined);
+    const source = roleQuery('listitem', undefined, undefined);
+    expect(describeExpression(filterExpression(source, { hasNot: inner }))).toBe(
+      'getByRole("listitem").filter({ hasNot: getByRole("button", name: "Remove") })',
+    );
+    expect(describeExpression(filterExpression(source, { hasText: 'Pro', has: inner, hasNot: inner }))).toBe(
+      'getByRole("listitem").filter({ hasText: "Pro", has: getByRole("button", name: "Remove"), hasNot: getByRole("button", name: "Remove") })',
     );
   });
 });

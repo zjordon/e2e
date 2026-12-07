@@ -1,0 +1,1299 @@
+---
+title: screen と Locator
+description: "e2e の screen フィクスチャと Locator の API リファレンス。クエリ、絞り込み、アクション、読み取り、一致のルールを説明します。"
+"og:image": "https://e2e.com/docs/images/og/reference/screen.png?v=1b21c45d37"
+"twitter:image": "https://e2e.com/docs/images/og/reference/screen.png?v=1b21c45d37"
+---
+
+`screen` フィクスチャはロケーターを作成します。`Locator` はクエリを保持し、アクション、読み取り、アサーションの実行時に対象を解決します。すべてのクエリはロケーターからも使え、そのサブツリー内を検索します。
+
+```ts title="tests/invoices.e2e.ts"
+import { expect, test } from 'e2e';
+
+test('void an invoice', async ({ app, screen }) => {
+  await app.open('/invoices');
+  const row = screen.getByRole('listitem').filter({ hasText: 'Invoice 42' });
+  await row.getByRole('button', 'Void').tap();
+  await expect(row.getByText('Voided')).toBeVisible();
+});
+```
+
+## リファレンス
+
+### クエリ
+
+| メソッド | 戻り値 |
+| --- | --- |
+| [`getByRole`](#getbyrole) | `Locator` |
+| [`getByLabel`](#getbylabel) | `Locator` |
+| [`getByPlaceholder`](#getbyplaceholder) | `Locator` |
+| [`getByText`](#getbytext) | `Locator` |
+| [`getByDisplayValue`](#getbydisplayvalue) | `Locator` |
+| [`getByTestId`](#getbytestid) | `Locator` |
+
+すべてのクエリは同期的に `Locator` を返し、その時点では検索を行いません。受け付けないオプションキー（`{ nam: 'Save' }` など）があると、使用できるキーを示す `INVALID_LOCATOR` をスローします。
+
+`getByRole` の名前、`getByLabel`、`getByPlaceholder`、`getByText`、`getByDisplayValue` に渡す文字列は、空白を正規化した後、大文字・小文字を区別してテキスト全体と照合します。`getByRole('button', 'Save')` は `Save changes` に一致しません。`{ exact: false }` を指定すると、大文字・小文字を区別しない部分一致になります。`RegExp` は指定したとおりに適用します。
+
+すべてのクエリで `visible: true` を使えます。[非表示の重複要素](#hidden-duplicates)を参照してください。
+
+#### `getByRole`
+
+[ロール](#types)でノードを検索し、必要に応じてアクセシブルな名前や状態で絞り込みます。
+
+```ts
+getByRole(role: Role | RoleAlias, options?: RoleOptions): Locator;
+getByRole(role: Role | RoleAlias, name: TextMatch, options?: Omit<RoleOptions, 'name'>): Locator;
+```
+
+```ts
+screen.getByRole('button', 'Save');
+screen.getByRole('button', 'Save', { exact: false });
+screen.getByRole('button', { name: 'Save', disabled: true }); // the object form
+screen.getByRole('heading', /welcome/i, { level: 1 });
+```
+
+アクセシブルな名前は、第 2 引数に文字列または `RegExp` で渡し、その後にほかのオプションを指定します。オブジェクト形式の `{ name: 'Save' }` も同じクエリです。オプションは [`RoleOptions`](#types) で、`pressed` はトグルボタンの押下状態、`level` は 1〜6 の見出しレベルです。ラベルのないリスト項目やステータス内の可視コンテンツには、たとえば `screen.getByRole('listitem').filter({ hasText: 'Invoice 42' })` のようにテキストで絞り込んでください。
+
+<Note>
+ロールクエリは、描画されていないノードや `aria-hidden` の下にあるノードなど、アクセシビリティツリーから隠されたノードには一致しません。ほかのクエリの `visible: true` は、`toBeVisible()` と同じ判定で、描画されるノードだけを残します。そのため、`aria-hidden` でも描画されるノードは可視とみなします。[非表示の重複要素](#hidden-duplicates)を参照してください。デバイスやデスクトップアプリでは、ロールクエリはエンジンが非表示とマークしたノードをすべて除外します。これには画面外にスクロールされた要素も含まれる場合があります。各エンジンが何を非表示とみなすかは、[モバイル](/reference/mobile#visibility)と[デスクトップ](/reference/desktop#visibility)を参照してください。
+</Note>
+
+##### `img` の別名
+
+`img` はロールではなく別名です（[`RoleAlias`](#types)）。`getByRole('img', { name })` は `getByRole('image', { name })` と同じクエリを作ります。Web の `image` は、代替テキストを持つ `<img>` と、`role="img"` を持つすべての要素を対象にします。`<img alt="">` は装飾なので一致しません。ただし、`title`、`tabindex`、グローバル ARIA 属性のいずれかがあれば `image` になります。
+
+##### Web のロール
+
+Web エンジンは、HTML-AAM と同じように HTML からロールを導きます。
+
+- `<progress>` は `progressbar`、`<meter>` は `meter`、`<hr>` は `separator` です。
+- `<fieldset>` と `<details>` は `group` です。
+- `<input type="number">` は `spinbutton` です。`<input type="file">` は `button` です。
+- `<select size="3">` は `multiple` の select と同じく `listbox` です。`<datalist>` を指定する `<input list>` は `combobox` です。
+- `role="grid"` の table 内の `<td>` は `gridcell` です。
+- `<thead>` と `<tbody>` は `rowgroup` です。
+- `<th scope="row">` は `rowheader` です。scope のない `<th>` も、テキストや子要素を持つデータセルの隣にあれば `rowheader` になります。見出しだけの行は `columnheader` を維持します。1 行だけの table に scope のない見出しが 1 つだけある場合、見出しのロールは付きません。ただし、明示的な `scope="col"` または `scope="colgroup"` があれば `columnheader` を維持します。
+- `<figure>` は `figure`、`<article>` は `article` です。
+- `<header>` と `<footer>` が `banner` と `contentinfo` になるのは、セクショニングコンテンツや、セクションを表すロール（`article`、`complementary`、`main`、`navigation`、`region`）の要素の外にある場合だけです。
+- `<form>` と `<section>` が `form` と `region` になるのは、`aria-label`、`aria-labelledby`、`title` のいずれかを持つ場合だけです。
+- `<menu>` は `list` です。`menu` になるのは `role="menu"` の場合だけです。
+- フォーカス可能な要素や `aria-label` などのグローバル ARIA 属性を持つ要素では、`role="presentation"` と `role="none"` を無視します。`<button role="none">` は引き続き `button` です。
+
+名前も同じルールに従います。
+
+- `<legend>`、`<figcaption>`、`<caption>` は、それぞれ fieldset、figure、table に名前を付けます。
+- accname が内容から名前を得るロール（ボタン、リンク、見出し、タブ、メニュー項目、オプション、チェックボックス、ラジオボタン、スイッチ、セル、行または列の見出し、行、ツリー項目、ツールチップ）は、子孫から名前を得ます。カスタム要素のシャドウツリーも含みます。子孫がそれ自身のロールを持ち、それがテキストや構造のロールでない場合（`status` バッジ、ツリー項目の子 `group`、`img`）は、その子孫のラベルまたは `title` だけを名前に加えます。`Inbox <span role="status">3</span>` を含むタブの名前は `Inbox` です。
+- `value` のない `<input type="submit">` または `type="reset"` は、`Submit` または `Reset` と読み取ります。
+
+##### デバイスのロール
+
+デバイスエンジンは、プラットフォームが持つ型を対応付けます。タブバーやセグメントコントロールは `tablist`、進捗インジケーターは `progressbar`、ステッパーは `spinbutton` です。それ以外の型はそのまま保持します。そのため、`tooltip` や `figure` のようにネイティブウィジェットがないロールは、スマートフォンでは一致する対象がありません。
+
+##### 編集ホスト
+
+TipTap、ProseMirror、Lexical、Slate などのエディターが描画するルートである `contenteditable` の編集ホストは、`textbox` です。
+
+- 値は描画されたテキストです。フォーカス中の `selection` は、内部で選択されているテキストです。値は空白や改行を維持するため、`toHaveValue` と `inputValue()` は `white-space: pre-wrap` のエディターを textarea と同じように読み取ります。
+- 空のエディターは `''` になります。空行を補うためにエディターが入れた `<p><br></p>` やゼロ幅の改行禁止スペースだけがある場合も同様です。この補助用の内容が値に含まれることはありません。
+- 名前には `aria-label`、`aria-placeholder`、またはエディターが表示する `data-placeholder` を使います。内部のブロックはコンテンツであり、textbox ではありません。
+- タグは問いません。`<article contenteditable>` は記事ではなくエディターです。編集可能にしたネイティブコントロールや描画領域は、元のロールを維持します。
+- ブロックの `data-placeholder`（TipTap、ProseMirror）から得る名前は、内容が入ると表示上のヒントとともに消えます。それ以降、ホストは名前のない `textbox` になります。ホスト自身の `aria-label`、`aria-labelledby`、`aria-placeholder`、`data-placeholder`（Quill）から得る名前は残ります。
+
+`getByRole` がエディターを見つけるのは、ホストに `role="textbox"` がある場合だけです。`getByLabel` と `getByTestId` は、どちらの場合も使えます。テストの対象はプレースホルダーではなく、ラベルかテスト ID で指定してください。
+
+#### `getByLabel`
+
+```ts
+getByLabel(text: TextMatch, options?: TextMatchOptions): Locator;
+```
+
+```ts
+await screen.getByLabel('Email').fill('ada@example.test');
+```
+
+#### `getByPlaceholder`
+
+```ts
+getByPlaceholder(text: TextMatch, options?: TextMatchOptions): Locator;
+```
+
+```ts
+await screen.getByPlaceholder('Search memory...').fill('launch');
+```
+
+#### `getByText`
+
+```ts
+getByText(text: TextMatch, options?: TextMatchOptions): Locator;
+```
+
+```ts
+screen.getByText('Welcome back', { exact: false });
+```
+
+デバイスやデスクトップアプリでは、`getByText` はノードのアクセシブルな名前ではなく、ノードが表示するテキストに一致します。アプリが別のアクセシブルな名前を付けたテキスト（`Words` という名前の `5` や、content description を持つ Android のテキスト）は、`getByText('5')` と `getByLabel('Words')` に応答し、`getByText('Words')` には一致しません。アイコンボタンなどテキストを表示しないノードだけが、アクセシブルな名前で一致します。ブラウザでは、`getByText` はテキストコンテンツだけを読み取ります。
+
+テキストフィールドが表示する内容はプラットフォームによって異なります。
+
+| プラットフォーム | `getByText` がフィールドを見つける基準 |
+| --- | --- |
+| Android | 入力内容、または空のときはヒント。content description は `getByLabel` に応答します。 |
+| iOS | ラベル（iOS がフィールドについて報告する唯一の文字列）。 |
+| macOS | アクセシブルな名前（フィールド独自のテキストがないため）。 |
+
+##### 親子で重複するテキスト
+
+`getByText` は最も内側の一致ノードを返すため、子のテキストを繰り返すコンテナがあっても、ブラウザでもデバイスでも 1 件と数えます。互いに内包しない 2 つの一致ノードは、引き続き `LOCATOR_AMBIGUOUS` になります。
+
+#### `getByDisplayValue`
+
+表示されている値でコントロールを検索します。
+
+```ts
+getByDisplayValue(value: TextMatch, options?: TextMatchOptions): Locator;
+```
+
+```ts
+await screen.getByDisplayValue('ada@example.test').clear();
+```
+
+<Note>
+Web エンジンでは、`getByDisplayValue` のロケーターを子クエリや `has` フィルターのスコープにはできません。どちらも `UNSUPPORTED_CAPABILITY` で失敗します。
+</Note>
+
+#### `getByTestId`
+
+ノードの `testId` で検索します。
+
+```ts
+getByTestId(id: TextMatch, options?: { visible?: boolean }): Locator;
+```
+
+```ts
+screen.getByTestId('todo-3');
+screen.getByTestId(/total-budgeted$/);
+```
+
+- Web の `testId` は、エンジンのテスト ID 属性の値です（`web({ testIdAttribute })`、デフォルトは `data-testid`）。
+- デバイスでは、アクセシビリティ識別子またはリソース ID です。名前空間については、モバイルエンジンの [Android リソース ID](/reference/mobile#capabilities) を参照してください。
+- 文字列は大文字・小文字を区別して ID 全体に一致し、`RegExp` はそれをテストします。
+- オプションは `visible` だけです。
+
+#### 非表示の重複要素
+
+すべてのクエリで `visible: true` を使えます。プラットフォームが非表示と報告するノードを除外してから、一致がちょうど 1 つかを確認します。フレームワークは、閉じたドロワーや非アクティブなタブパネルなど、非表示のコンテンツをドキュメント内に残すことがあります。`visible` がないと、表示中と非表示の両方が一致します。
+
+```ts
+await browser.reload();
+// Two "No memories yet" nodes exist for a moment; one is display:none.
+await expect(screen.getByText('No memories yet', { visible: true })).toBeVisible();
+await screen.getByPlaceholder('Search memory...', { visible: true }).fill('launch');
+await screen.getByTestId('memory-list', { visible: true }).getByRole('listitem').first().tap();
+```
+
+`visible` は `toBeVisible()`、`isVisible()`、`waitFor()` と同じ可視性の判定を使います。Playwright と同じく、描画されるかどうかで判断します。
+
+- 非表示: `display: none`、`visibility: hidden`、サイズのないボックス、閉じた `<details>` の本体（シャドウおよびスロットされたコンテンツを含む）、`content-visibility: hidden` の下のコンテンツ。
+- 非表示ではないもの: ページの CSS が `::details-content` で表示している閉じた `<details>` の本体、およびボックスがスキップしない要素（`display: contents`、インライン要素、テーブル、テーブル行、ルビ）に設定された `content-visibility: hidden` の下のコンテンツ。インラインの `<svg>`、`<button>`、`<fieldset>` は独自のボックスを作るため、その下のコンテンツは引き続き非表示とみなします。
+- 非表示ではないもの: `aria-hidden`。この属性のある装飾用スピナーも描画されるため、`toBeHidden()` はそれが消えるまで待ちます。
+- 非表示の親の下でも、`visibility: visible` を指定した子は可視です。
+- Web では、`visibility: hidden` を持つ `display: contents` 要素直下のテキストは非表示です。Playwright はこれを可視とみなします。
+- Web では、非表示の `<iframe>` 内はすべて非表示です。クロスオリジンのフレームも含みます。
+- スコープ、`filter`、`first`、`last`、`nth` と組み合わせられます。`getByText('Save', { visible: true }).first()` は、可視の一致ノードのうち最初のものです。
+
+CSS に依存する `browser.locator('p:visible')` より、この指定を優先してください。
+
+### 絞り込み
+
+| メソッド | 戻り値 |
+| --- | --- |
+| [`filter`](#filter) | `Locator` |
+| [`or`](#or) | `Locator` |
+| [`first`](#first) | `Locator` |
+| [`last`](#last) | `Locator` |
+| [`nth`](#nth) | `Locator` |
+
+絞り込みは新しいロケーターを返し、その時点ではアプリを検索しません。
+
+#### `filter`
+
+```ts
+filter(options: { hasText?: TextMatch; hasNotText?: TextMatch; has?: Locator; hasNot?: Locator }): Locator;
+```
+
+```ts
+const row = screen.getByRole('listitem').filter({ hasText: 'Invoice 42', hasNotText: 'Paid' });
+await row.getByRole('button', 'Void').tap();
+```
+
+- 文字列の `hasText` は、一致ノードとその子孫を対象とする、大文字・小文字を区別しない部分一致です。完全一致のクエリ文字列とは異なります。より厳密に指定するには `RegExp` を渡してください。デバイスやデスクトップアプリではテキストに加えてアクセシブルな名前や値も読むため、`getByText` ではその文字列で見つからないノードも残ります。
+- `hasNotText` は、同じ部分一致または `RegExp` のルールで、サブツリーにそのテキストを持つノードを除外します。
+- `has` は、サブツリー内で内側のロケーターが解決できる一致ノードを残します。
+- `hasNot` は、サブツリー内で内側のロケーターが解決できる一致ノードを除外します。スコープのルールは `has` と同じです。
+
+| エラー | 発生条件 |
+| --- | --- |
+| `INVALID_LOCATOR` | `hasText`、`hasNotText`、`has`、`hasNot` がどれも指定されていない場合。 |
+| `INVALID_LOCATOR` | ほかのキーがある場合。有効なキーと併記しても失敗します。ここでは `visible` はフィルターではありません。 |
+| `INVALID_LOCATOR` | `has` または `hasNot` がランナーのロケーターではないか、別のターゲットの screen から作られた場合。 |
+
+#### `or`
+
+```ts
+or(other: Locator): Locator;
+```
+
+`a.or(b)` はどちらかの分岐に一致するノードを、重複なくドキュメント順に返します。厳密性は維持されるため、両方が別々のノードに一致すると、アクションは `LOCATOR_AMBIGUOUS` をスローします。どちらでもよければ `first()` を追加してください。両方のロケーターは同じ screen と試行に属する必要があります。Web では、リテラルのフレームセレクターチェーンが完全に同じでなければなりません。表示値のクエリを含む分岐は合成できません。
+
+| エラー | 発生条件 |
+| --- | --- |
+| `INVALID_LOCATOR` | `other` がランナーのロケーターではないか、別の screen または試行に属する場合。 |
+| `UNSUPPORTED_CAPABILITY` | Web の分岐のフレームセレクターチェーンが異なるか、表示値のクエリを含む場合。 |
+
+#### `first`
+
+```ts
+first(): Locator;
+```
+
+```ts
+await screen.getByRole('listitem').first().tap();
+```
+
+#### `last`
+
+```ts
+last(): Locator;
+```
+
+```ts
+await screen.getByRole('listitem').last().tap();
+```
+
+#### `nth`
+
+```ts
+nth(index: number): Locator;
+```
+
+```ts
+await screen.getByRole('row').nth(2).getByRole('checkbox').check();
+```
+
+`index` は 0 始まりです。
+
+| エラー | 発生条件 |
+| --- | --- |
+| `INVALID_LOCATOR` | インデックスが負数または整数ではない場合。 |
+
+### 画面のアクション
+
+| メソッド | 戻り値 |
+| --- | --- |
+| [`screen.tapAt`](#screen-tapat) | `Promise<void>` |
+| [`screen.doubleTapAt`](#screen-doubletapat) | `Promise<void>` |
+| [`screen.swipe`](#screen-swipe) | `Promise<void>` |
+| [`screen.scrollUntilVisible`](#screen-scrolluntilvisible) | `Promise<void>` |
+| [`screen.scrollTo`](#screen-scrollto) | `Promise<void>` |
+
+`tapAt`、`doubleTapAt`、`swipe` はビューポートを操作します。
+
+#### `screen.tapAt`
+
+canvas 上のピンや、ツリーに載らないコントロールに使います。
+
+```ts
+tapAt(point: ScreenPoint, options?: ActionOptions): Promise<void>;
+```
+
+```ts
+const map = (await screen.getByRole('image', 'Map').boundingBox())!;
+await screen.tapAt({ x: map.x + 360, y: map.y + 70 });
+
+await screen.tapAt({ x: '50%', y: '50%' });
+```
+
+- 各座標はビューポート左上からの CSS ピクセル（`boundingBox()` と同じ座標系）、またはビューポートに対する `'0%'`〜`'100%'` のパーセンテージ（最も近いピクセルに丸め、`'100%'` は末尾のピクセル）です。`{ x: '50%', y: 120 }` のように混在できます。
+- 対象の解決や待機は行いません。何がタップを受けるかはページ側で決まります。
+- `config.actionTimeout` を使います。
+- 座標はレイアウトによって変わるため、ツリーに載るコントロールにはロケーターを優先してください。ノード内の点を指定するなら、`tap({ position })` がノードのボックスを読み取ります。
+
+| エラー | 発生条件 |
+| --- | --- |
+| `INVALID_ARGUMENT` | 座標が負数または有限の数値ではない場合、または `'0%'`〜`'100%'` のパーセンテージではない文字列の場合。 |
+| `UNSUPPORTED_CAPABILITY` | エンジンのポインターアクションに `tap` がない場合。 |
+
+<Note>
+`tapAt` はロケーターのスコープの影響を受けません。ロケーターから呼んでも、ビューポート上の座標をタップします。
+</Note>
+
+#### `screen.doubleTapAt`
+
+ツリーに対象が載らない場合に、ビューポート上の座標をダブルタップするために使います。
+
+```ts
+doubleTapAt(point: ScreenPoint, options?: ActionOptions): Promise<void>;
+```
+
+```ts
+await screen.doubleTapAt({ x: 120, y: 240 }, { timeout: 1_000 });
+```
+
+- [`tapAt`](#screen-tapat) と同じく、ピクセルまたはパーセンテージの `ScreenPoint` を受け取ります。
+- ジェスチャーを受け取る対象はページまたはデバイスが決めます。Web では主ボタンのダブルクリックを送ります。
+- デバイスでは、ノードの `doubleTap()` と同じく、その点を 2 回押します。iOS でのタイミングは[既知のデバイスの制限](/mobile#known-device-limitations)を参照してください。
+- デフォルトのタイムアウトは `config.actionTimeout` です。
+
+| エラー | 発生条件 |
+| --- | --- |
+| `INVALID_ARGUMENT` | 座標が負数または有限の数値ではない場合、`'0%'`〜`'100%'` のパーセンテージではない文字列の場合、あるいは未知のオプションがある場合。 |
+| `UNSUPPORTED_CAPABILITY` | エンジンのポインターアクションに `doubleTap` がない場合。 |
+
+<Note>
+`doubleTapAt` はロケーターのスコープの影響を受けません。ロケーターから呼んでも、ビューポート上の座標をダブルタップします。
+</Note>
+
+#### `screen.swipe`
+
+```ts
+swipe(options: SwipeOptions | SwipePathOptions): Promise<void>;
+```
+
+```ts
+await screen.swipe({ direction: 'up', momentum: 'fast' });
+
+const row = (await screen.getByText('Design review').boundingBox())!;
+await screen.swipe({
+  from: { x: row.x + row.width - 10, y: row.y + row.height / 2 },
+  to: { x: row.x + 10, y: row.y + row.height / 2 },
+  duration: 300,
+});
+
+await screen.swipe({ from: { x: '50%', y: '80%' }, to: { x: '50%', y: '20%' } });
+```
+
+`{ direction, momentum? }` は、画面をスクロールするジェスチャーです。
+
+- `direction` は指の移動方向ではなく、コンテンツをスクロールする方向です。`'down'` は下にある内容を表示します。
+- `momentum` はフリックの強さで、デフォルトは `'none'` です。`'none'` は領域の半分を通常のドラッグで移動し、`'slow'` は短いフリック、`'fast'` は長いフリックです。それぞれの移動距離はエンジンが決めます。
+
+`{ from, to, duration? }` は、ビューポート上の 2 点を結ぶ経路に沿ったスワイプです。デバイスではタッチスワイプ、ドキュメントを扱うプラットフォームではポインターのドラッグになります。行のアクションを表示する、シートを閉じる、列の間でカードをドラッグする、といった操作に使います。
+
+- `from` と `to` は、[`tapAt`](#screen-tapat) と同じピクセルまたはパーセンテージの `ScreenPoint` です。
+- `duration` はジェスチャーの所要時間で、16〜10000 ms の整数です。省略するとエンジンのデフォルトを使います。
+
+`config.actionTimeout` を使い、`timeout` オプションは受け付けません。
+
+| エラー | 発生条件 |
+| --- | --- |
+| `ACTION_FAILED` | ジェスチャーが拒否された場合。 |
+| `INVALID_ARGUMENT` | 2 つの形式を混在させた場合、時間が範囲外、座標が座標平面上の有効な値ではないか `'0%'`〜`'100%'` のパーセンテージではない場合、または `timeout` キーがある場合。 |
+| `UNSUPPORTED_CAPABILITY` | 方向指定でエンジンのアクションに `swipe` がない場合、または経路指定でポインターアクションに `swipeTo` がない場合。 |
+
+#### `screen.scrollUntilVisible`
+
+```ts
+scrollUntilVisible(
+  target: Locator,
+  options?: { direction?: ScrollDirection; momentum?: Momentum; timeout?: number },
+): Promise<void>;
+```
+
+```ts
+await screen.scrollUntilVisible(screen.getByRole('button', 'Accept'));
+await screen.getByTestId('feed').scrollUntilVisible(row);
+```
+
+| オプション | 型 | デフォルト |
+| --- | --- | --- |
+| `target` | `Locator` | - |
+| `options.direction` | `ScrollDirection` | `'down'` |
+| `options.momentum` | `Momentum` | `'slow'` |
+| `options.timeout` | `number` | `30000` |
+
+- `momentum` の意味は [`screen.swipe`](#screen-swipe) と同じです。1 回の移動を大きくすると速くなりますが、仮想化された一覧などで、対象が表示範囲を通り過ぎて見逃されないようにしてください。
+- `timeout` は独自のデフォルト値を持ち、`config.actionTimeout` ではありません。各スワイプを含め、スクロール全体を制限します。
+- `screen` では各ステップでビューポートをスワイプします。ロケーターから呼ぶと、各ステップでそのノードをスワイプします。そのため、それ自体がスクロールコンテナであるフィードやテーブルも、先にポインターを重ねずにスクロールできます。
+- 非表示ではない最初の一致ノードで停止します。デバイスでは、ソフトウェアキーボードに覆われたノードは非表示なので、スクロールを続けます（[モバイルの可視性](/reference/mobile#visibility)）。
+
+| エラー | 発生条件 |
+| --- | --- |
+| `INVALID_LOCATOR` | `target` がランナーのロケーターではないか、別のターゲットの screen から作られた場合。 |
+| `INVALID_ARGUMENT` | 受け付けないオプションがある場合。 |
+| `LOCATOR_NOT_FOUND` | 対象が見つかる前に期限に達した場合。進行中のスワイプを打ち切った場合も含みます。 |
+
+#### `screen.scrollTo`
+
+ページまたはリストの端まで、スクロールできる限り移動します。Cypress の `cy.scrollTo('bottom')`、Detox の `scrollTo('bottom')`、Appium の `scrollToEnd()` に相当します。
+
+```ts
+scrollTo(edge: ScrollEdge, options?: ActionOptions): Promise<void>;
+```
+
+```ts
+await screen.scrollTo('bottom');
+await expect(screen.getByRole('contentinfo')).toBeInViewport();
+
+await screen.getByTestId('feed').scrollTo('top', { timeout: 60_000 });
+```
+
+`edge` は `'top'`、`'bottom'`、`'left'`、`'right'` のいずれかです。ページ内のリストをスクロールするには、リストのロケーターで [`scrollTo`](#scrollto) を呼び出します。
+
+- Web では、`screen` はページをスクロールします。アプリシェルのようにページ自体がスクロールしない場合は、ビューポート中央の下にあるスクロールコンテナをスクロールします。そこにある iframe の内部には入らないため、フレーム内のロケーターで呼び出してください。`scroll-behavior: smooth` はスキップし、wheel イベントは発火しません。
+- デバイスでは、ドラッグしても何も動かなくなるまで、コンテナ（`screen` の場合は画面）の中央から端に向かってドラッグします。スピナーは移動とみなしません。45 画面分のリストは Android エミュレーターで約 22 秒、iOS シミュレーターで約 50 秒かかるため、非常に長いリストには長めの `timeout` を指定してください。
+- 端に到達したときに増えるコンテンツにも追従しますが、遅い読み込みは待ちません。フィードが読み込む行に到達するには [`scrollUntilVisible`](#screen-scrolluntilvisible) を使ってください。
+- デバイスでは、スクロールしない要素の上でドラッグすると何も動かないため、端に到達したとみなします。
+- デバイスでは、最後のドラッグが端を越えるため、プル・トゥ・リフレッシュ付きのリストで `scrollTo('top')` を呼ぶと更新が走ります。タイマーや自動再生カルーセルなど、コンテナ内で自律的に変化するコンテンツは移動とみなされタイムアウトまでドラッグし続けるため、`screen` ではなくリストに対して `scrollTo` を呼んでください。
+- タイムアウトは [`config.actionTimeout`](/reference/config#actiontimeout) で、スクロール全体を制限します。
+- Web では、コンテナがすでに端にある場合やスクロールする要素がない場合は即座に完了します。デバイスでは確認のため 1 回ドラッグを送信するため、プル・トゥ・リフレッシュが発動する場合があります。
+- フレームの screen（`browser.frameLocator()`）では拒否されます。フレーム内のロケーターで呼び出してください。
+
+| エラー | 発生条件 |
+| --- | --- |
+| `INVALID_ARGUMENT` | 未知の `edge`、`timeout` 以外のオプション、またはフレームの screen で呼び出した場合。 |
+| `ACTION_FAILED` | タイムアウトまでに端に到達しなかった場合（例: `scrollTo('bottom') did not reach the edge within 30000ms (the content was still moving after 24 drags when the budget ran out)`）。括弧内にはエンジンの理由が入ります。 |
+| `UNSUPPORTED_CAPABILITY` | デスクトップエンジンのように、エンジンのアクションに `scrollTo` がない場合。 |
+
+### 画面の読み取り
+
+| メソッド | 戻り値 |
+| --- | --- |
+| [`screen.tree`](#screen-tree) | `Promise<string>` |
+| [`screen.debug`](#screen-debug) | `Promise<void>` |
+| [`screen.pause`](#screen-pause) | `Promise<void>` |
+
+`tree` と `debug` は待機せずに画面全体を 1 回読み取り、すべてのエンジンで使えます。ステップとして実行します。ロケーターにはなく、フレームから呼ぶと `INVALID_ARGUMENT` をスローします。
+
+#### `screen.tree`
+
+エージェントが読む形式で画面を返します。ロケーターを書くために使えます。
+
+```ts
+tree(options?: ActionOptions): Promise<string>;
+```
+
+```text
+#n29 textbox "New todo"
+#n30 button "Add"
+ #n35 listitem "Milk Delete Milk" testid="todo"
+  #n36 checkbox "Milk" [checked]
+```
+
+- 1 行に 1 ノード、`#id role "name" text="…" [states]` の形式で、子要素はインデントされ、シークレットは秘匿されます。
+- `config.actionTimeout` を使います。
+- テキストの形式とサイズ上限は、トレースの[失敗時の画面](/debugging#traces)と同じです。
+
+| エラー | 発生条件 |
+| --- | --- |
+| `INVALID_ARGUMENT` | フレームから呼んだ場合、または受け付けないオプションがある場合。 |
+
+#### `screen.debug`
+
+[`screen.tree()`](#screen-tree) の内容を、テストの[コンソール出力](/reference/reporters#console-output)に表示します。
+
+```ts
+debug(options?: ActionOptions): Promise<void>;
+```
+
+```ts
+await screen.debug();
+```
+
+#### `screen.pause`
+
+アプリを開いたまま、再開されるまでテストをこの行で一時停止します。[`--step`](/reference/cli#step-mode) の有無にかかわらず、どの `e2e run` でも使えます。
+
+```ts
+pause(): Promise<void>;
+```
+
+```ts
+await screen.pause();
+```
+
+ターミナルでは、一時停止はそのテストの下に表示されます。一時停止中にブラウザを見るには `--headed` を付けてください。
+
+```text
+ ❯ |web| tests/checkout.e2e.ts 0/1
+   └── pays with a card (k3f9)
+       ⏸ paused  screen.pause()  tests/checkout.e2e.ts:5
+
+ Test Files  0 passed (1)
+      Tests  0 passed (1)
+
+Paused (k3f9) at screen.pause()
+  press enter to resume, press h to show help, press q to quit
+```
+
+[`--step` プロンプト](/reference/cli#step-mode)と同様に、Enter でテストを再開、`h` でキー一覧を表示、`q` で終了コード 130 で実行を停止します。`s` で画面、`l` でアプリログを表示し、そこに示されるビューアーのキーで操作できます。
+
+コーディングエージェントのシェルなどターミナルがない環境では、待機中の画面とともに一時停止を表示します。
+
+```text
+Paused (k3f9) in pays with a card [web]:
+  screen.pause() (tests/checkout.e2e.ts:5)
+Screen:
+  http://localhost:3000/checkout
+  heading "Checkout"
+Next: e2e run --step next to resume the test, or e2e run --step stop to end the run.
+```
+
+- テストを再開するには、同じディレクトリの別シェルから `e2e run --step next` を実行します。終了コード 130 で実行を終了するには `e2e run --step stop` を実行します。これらのコマンドはターミナルの有無にかかわらず使えます。この一時停止では、`next` の代わりに `rest` も送れます。
+- テストが再び一時停止するか実行が終了すると応答が返ります。終了時は `The run has ended.` と実行の終了コードが返ります。各応答の内容は[ステップコマンド](/reference/cli#step-commands)を参照してください。
+- 同じディレクトリから [MCP でアタッチする](/reference/mcp#attaching-to-a-held-test)には、一時停止ヘッダーの ID を渡します（例: `open_session {attach: "k3f9"}`）。
+- ターミナルのない実行は、コマンドが来ないまま 30 分経つとタイムアウトします。
+- 複数ワーカーの場合、他のワーカーが動作を続ける間、一時停止は 1 つずつ順番に待機します。
+- 1 つのディレクトリで `--step` コマンドにより操作できる実行は、同時に 1 つだけです。
+- リトライやセットアップテストを含め、この行が実行されるたびにすべての試行でテストは一時停止します。
+- `--step` 実行では、`n`、`a`、`e2e run --step rest` の後も、テストは `screen.pause()` で一時停止します。
+- 一時停止の時間はどのタイムアウトにも加算しません。
+- [MCP](/coding-agents#let-the-agent-use-the-app) の `open_session {test}` が開くセッション、`@e2e-dev/core` や `openHost` を使うプログラム、`e2e/runner` の `run()` では、テストは一時停止しません。`CI` が設定されている場合、`run()` でも `e2e run` と同様に、テストは `PAUSE_UNAVAILABLE` で失敗します。
+- `e2e run --watch` では、一時停止中に `q` を押すか `e2e run --step stop` を実行すると、現在の実行だけがキャンセルされます。
+- ロケーターにはありません。
+
+| エラー | 発生条件 |
+| --- | --- |
+| `PAUSE_UNAVAILABLE` | `CI` が設定されている場合。コミット前に呼び出しを削除するか、ターミナルで `e2e run` を使ってテストを実行してください。一時停止が許可されない場所での呼び出しは、代わりに下記のそれぞれのエラーで失敗します。 |
+| `INVALID_ARGUMENT` | ロケーターやフレーム、[`afterEach`](/reference/test#aftereach) フック、フィクスチャの後処理、または本体が戻った後に実行される await されていないコードで呼び出した場合。`screen` で、フィクスチャのセットアップ、`beforeEach` フック、またはテスト本体のステップの間に呼び出してください。 |
+| `ACTION_FAILED` | [`onAction`](/reference/agent#agent-act) フックや[カスタムエグゼキューター](/executors)など、エージェントステップ内で呼び出した場合。ステップは一時停止のメッセージで失敗し、テストは一時停止しません。組み込みエージェントの[プロジェクトツール](/tools)では、拒否は失敗したツール結果としてモデルに返り、ステップは続行します。代わりにステップの間に呼び出してください。 |
+| `ASSERTION_FAILED` | [`expect.poll`](/reference/expect#polling-a-value) の読み取り内で呼び出した場合。ポーリングがタイムアウトするまで読み取りを再試行します。読み取りの外で呼び出してください。 |
+| `STEP_NOT_AWAITED` | await していない `screen.pause()` が待機中のまま、テスト本体が戻った場合。テストは一時停止の行で失敗します。呼び出しの前に `await` を付けてください。 |
+| `RUNNER_BUSY` | 実行にターミナルがなく、ディレクトリ内の別の実行がすでに `e2e run --step` で操作されている場合。`e2e run --step stop` でその実行を終了するか、このテストをターミナルで実行してください。別の実行が終わると、この実行の次の `screen.pause()` でテストは一時停止します。 |
+
+### ロケーターのアクション
+
+| メソッド | 戻り値 |
+| --- | --- |
+| [`tap`](#tap) | `Promise<void>` |
+| [`click`](#tap) | `Promise<void>` |
+| [`doubleTap`](#doubletap) | `Promise<void>` |
+| [`dblclick`](#doubletap) | `Promise<void>` |
+| [`secondaryTap`](#secondarytap) | `Promise<void>` |
+| [`longPress`](#longpress) | `Promise<void>` |
+| [`fill`](#fill) | `Promise<void>` |
+| [`pressSequentially`](#presssequentially) | `Promise<void>` |
+| [`clear`](#clear) | `Promise<void>` |
+| [`press`](#press) | `Promise<void>` |
+| [`check`](#check) | `Promise<void>` |
+| [`uncheck`](#uncheck) | `Promise<void>` |
+| [`selectOption`](#selectoption) | `Promise<void>` |
+| [`focus`](#focus) | `Promise<void>` |
+| [`blur`](#blur) | `Promise<void>` |
+| [`hover`](#hover) | `Promise<void>` |
+| [`setInputFiles`](#setinputfiles) | `Promise<void>` |
+| [`dragTo`](#dragto) | `Promise<void>` |
+| [`scrollIntoView`](#scrollintoview) | `Promise<void>` |
+| [`swipe`](#swipe) | `Promise<void>` |
+| [`scrollTo`](#scrollto) | `Promise<void>` |
+
+各アクションは 1 つのノードを解決し、操作可能になるまで待って、操作を 1 回行います。タイムアウトは [`config.actionTimeout`](/reference/config#actiontimeout) で、すべてのアクションで `{ timeout }`（ミリ秒）によって上書きできます。`0` はテストのタイムアウトまで、`afterEach` 内では `cleanupTimeout` まで待つ指定です。各アクションが受け付けるのは、シグネチャにあるオプションだけです。
+
+| エラー | 発生条件 |
+| --- | --- |
+| `UNSUPPORTED_CAPABILITY` | エンジンの `actions` にそのアクション種別がない場合。エンジンへ渡す前にスローします。 |
+| `INVALID_ARGUMENT` | Playwright の `trial`、`force`、`noWaitAfter` を含む、受け付けないオプションキーがある場合。または `timeout` が負数、`NaN`、無限大の場合。ノードを解決する前にスローするため、コントロールには一切触れません。 |
+| `LOCATOR_NOT_FOUND` | タイムアウトまでに一致するノードがなかった場合。 |
+| `LOCATOR_AMBIGUOUS` | 複数のノードが一致した場合。 |
+| `ACTION_FAILED` | アクションがすでに反映されている可能性があるため、再実行はしません。 |
+
+#### `tap`
+
+```ts
+tap(options?: TapOptions): Promise<void>;
+click(options?: TapOptions): Promise<void>;
+```
+
+```ts
+await screen.getByRole('button', 'Save').tap({ timeout: 10_000 });
+await screen.getByRole('image', 'Seat map').tap({ position: { x: 120, y: 48 } });
+await row.click({ modifiers: ['Shift'] });
+await screen.getByText('Shipping address').tap({ count: 3 });
+```
+
+`click` は `tap` の別名です。オプションは [`TapOptions`](#types) です。
+
+- `count`: 連続して行うタップの回数です。正の安全な整数（safe integer）で、既定値は 1 です。ブラウザではクリックが 1 回の複数クリックとして届くため、トリプルクリックで段落が選択されます。デバイスでは `doubleTap` と同じ間隔で `count` 回押します。`count: 2` は [`doubleTap()`](#doubletap) と同じアクションです。3 以上には `multiTap` アクションを列挙するエンジンが必要で、ブラウザエンジンとモバイルエンジンはどちらも対応しています。
+- `modifiers`: ポインターのクリック中に押し続けるキー（`Shift`、`Control`、`Alt`、`Meta`、`ControlOrMeta`（Windows と Linux では Control、macOS では Meta））。ブラウザエンジンが指定のキーを押したままにします。
+- `position`: ノードの左上からのオフセットです。境界の内側を CSS ピクセルで指定します。省略するとプラットフォームが通常はノードの中央を選びます。エンジンが `scrollIntoView` を列挙していればノードを表示範囲にスクロールします。有効か、覆われていないかといった、プラットフォームのほかの操作可能性の検証は行いません。
+
+| エラー | 発生条件 |
+| --- | --- |
+| `INVALID_ARGUMENT` | 未知または重複した修飾キー、`modifiers` と `position` の併用、正の安全な整数でない `count`、あるいは `position` と併用した 1 より大きい `count`。 |
+| `UNSUPPORTED_CAPABILITY` | モバイルエンジンなど、`tapModifiers` を宣言していないエンジンで `modifiers` を指定した場合。操作前にスローします。 |
+| `UNSUPPORTED_CAPABILITY` | `multiTap` アクションのないエンジンで 3 以上の `count` を指定した場合、またはエンジンの上限（モバイルエンジンでは 200）を超える `count` を指定した場合。操作前にスローします。 |
+| `UNSUPPORTED_CAPABILITY` | `tap` ポインターアクションのないエンジンで `position` を指定した場合。 |
+| `ACTION_FAILED` | ブラウザエンジンが表示範囲に入れられないノードで `position` を指定した場合。スクロール処理は可視になるまで待ちます。ほかのエンジンでは、それぞれが報告するエラーになります。 |
+| `LOCATOR_NOT_FOUND` | `position` の対象ノードは解決できても、タイムアウト内に可視のボックスが得られなかった場合。 |
+
+#### `doubleTap`
+
+```ts
+doubleTap(options?: ClickOptions): Promise<void>;
+dblclick(options?: ClickOptions): Promise<void>;
+```
+
+```ts
+await screen.getByRole('cell', 'Q3 budget').doubleTap();
+```
+
+`dblclick` は `doubleTap` の別名です。`timeout` と `modifiers` を受け付けます。ルールとエラーは [`tap`](#tap) と同じです。
+
+#### `secondaryTap`
+
+```ts
+secondaryTap(options?: ClickOptions): Promise<void>;
+```
+
+```ts
+await screen.getByRole('row', /Invoice 42/).secondaryTap();
+```
+
+右クリックまたは 2 本指タップです。`timeout` と `modifiers` を受け付けます。ルールとエラーは [`tap`](#tap) と同じです。
+
+#### `longPress`
+
+```ts
+longPress(options?: LongPressOptions): Promise<void>;
+```
+
+```ts
+await screen.getByText('Design review').longPress({ duration: 800 });
+```
+
+- `duration` は押し続ける時間で、100〜10000 ms の整数です。それ以外は `INVALID_ARGUMENT` です。
+- 省略するとエンジンのデフォルトを使います。ブラウザエンジンは 500 ms、モバイルエンジンは 1 秒です。
+
+#### `fill`
+
+入力欄の現在の内容を置き換えます。
+
+```ts
+fill(value: string | Secret, options?: ActionOptions): Promise<void>;
+```
+
+```ts
+await screen.getByLabel('Email').fill('ada@example.test');
+await screen.getByLabel('Password').fill(credentials.user('member').password);
+```
+
+`Secret` はログ、レポート、モデルには一切送りません。
+
+<Note>
+`fill` は値を直接設定し、キーイベントは発生させません。`keydown` や `keyup` で動くオートコンプリート、入力に合わせて検索するボックス、入力マスク付きのフィールドは、`fill` に反応しません。それらには [`pressSequentially`](#presssequentially) を使ってください。
+</Note>
+
+#### `pressSequentially`
+
+エンジンのキーボードで入力し、現在の内容に追記します。
+
+```ts
+pressSequentially(text: string, options?: PressSequentiallyOptions): Promise<void>;
+```
+
+```ts
+await screen.getByLabel('City').pressSequentially('War', { delay: 50 });
+```
+
+- `delay` は文字間の待ち時間をミリ秒で指定します。各文字を別々のキーボード呼び出しで送ります。省略すると、テキスト全体を 1 回で送ります。
+- フォーカス、待機、キー入力は、1 つのアクションの期限を共有します。期限に達したら待機を打ち切り、それ以降は文字を送りません。
+- `fill` と同じく、ステップにはテキストではなくロケーターを記録します。
+
+| エラー | 発生条件 |
+| --- | --- |
+| `ACTION_FAILED` | テキストの途中で期限に達した場合。入力できた文字数をエラーに表示します。 |
+| `UNSUPPORTED_CAPABILITY` | エンジンに `focus` アクションまたは `keyboard` 機能がない場合。ノードを解決する前にスローします。 |
+| `INVALID_ARGUMENT` | 実行時に `Secret` を渡した場合（コンパイル時にも型エラー）。シークレットは fill で設定し、キー入力では送りません。 |
+
+#### `clear`
+
+```ts
+clear(options?: ActionOptions): Promise<void>;
+```
+
+```ts
+await screen.getByLabel('Search').clear();
+```
+
+#### `press`
+
+```ts
+press(key: string, options?: ActionOptions): Promise<void>;
+```
+
+```ts
+await screen.getByRole('textbox', 'Search').press('Enter');
+await screen.getByRole('textbox', 'Notes').press('ControlOrMeta+a');
+```
+
+キーは、0 個以上の修飾キーと 1 つのキーを `+` でつなぎます。指定できる値は[キーの文法](/reference/engine#keys)にあります。`Shift++` は `+` を押します。
+
+Web エンジンでは、US キーボードにない文字（`é`、`中` など）の押下は Chromium でのみ対応しています。ページには通常のキーと同じ `keydown`、`input`、`keyup` が届き、`code` は空、`keyCode` は 0 になります。Firefox と WebKit で入力するには [`fill`](#fill) または [`pressSequentially`](#presssequentially) を使ってください。
+
+| エラー | 発生条件 |
+| --- | --- |
+| `UNSUPPORTED_CAPABILITY` | プラットフォームにないキーを指定した場合。Web エンジンでは、Firefox または WebKit で US キーボードにない文字を指定した場合。 |
+
+#### `check`
+
+```ts
+check(options?: ActionOptions): Promise<void>;
+```
+
+```ts
+await screen.getByRole('checkbox', 'Remember me').check();
+```
+
+Web エンジンでは、Element Plus のように自身のラベルの下に隠れたチェックボックスやラジオボタンは、そのラベルを通してクリックします。クリック先をそれ以外の要素が覆っている場合は、引き続き `ACTION_FAILED` になります。
+
+#### `uncheck`
+
+```ts
+uncheck(options?: ActionOptions): Promise<void>;
+```
+
+```ts
+await screen.getByRole('checkbox', 'Remember me').uncheck();
+```
+
+| エラー | 発生条件 |
+| --- | --- |
+| `ACTION_FAILED` | チェック済みのネイティブラジオボタンの場合。同じグループの別のラジオボタンを選ぶことでしか解除できません。 |
+
+#### `selectOption`
+
+```ts
+selectOption(value: SelectOption, options?: ActionOptions): Promise<void>;
+```
+
+```ts
+await screen.getByLabel('Plan').selectOption('Pro');
+await screen.getByLabel('Plan').selectOption({ label: 'Pro' });
+await screen.getByLabel('Plan').selectOption({ value: 'pro' });
+```
+
+ラベル文字列、または `label`、`value`（フォームが送信する value 属性）、`index`（0 始まり）のいずれか 1 つだけを持つオブジェクトを渡します。
+
+| エラー | 発生条件 |
+| --- | --- |
+| `INVALID_ARGUMENT` | 1 回の呼び出しで複数のオプションを指定した場合。配列、または上記キーを複数持つオブジェクトが該当します。`index` が負数または小数の場合も同様です。エンジンが操作する前にスローします。 |
+
+#### `focus`
+
+```ts
+focus(options?: ActionOptions): Promise<void>;
+```
+
+```ts
+await screen.getByLabel('Email').focus();
+```
+
+#### `blur`
+
+```ts
+blur(options?: ActionOptions): Promise<void>;
+```
+
+Web 専用です。対象のノードにフォーカスがなければ何も起きません。
+
+```ts
+await screen.getByLabel('Email').blur();
+```
+
+#### `hover`
+
+```ts
+hover(options?: ActionOptions): Promise<void>;
+```
+
+```ts
+await screen.getByRole('button', 'Account').hover();
+```
+
+#### `setInputFiles`
+
+```ts
+setInputFiles(files: string | readonly string[] | FilePayload | readonly FilePayload[], options?: ActionOptions): Promise<void>;
+```
+
+```ts
+await screen.getByLabel('Receipt').setInputFiles('fixtures/receipt.pdf');
+await screen.getByLabel('Receipt').setInputFiles({
+  name: 'receipt.txt', mimeType: 'text/plain', buffer: Buffer.from('Receipt total: 12.00'),
+});
+await screen.getByLabel('Receipt').setInputFiles([]);
+```
+
+Web 専用です。パスはプロジェクトルートから解決します。`FilePayload` のフィールド（`name: string`、`mimeType: string`、`buffer: Buffer`）だけを持つプレーンオブジェクトを渡してください。ペイロードは 1 つまたは配列で渡し、配列内にパスとペイロードを混在させないでください。ペイロードの合計サイズは 50 MiB 未満である必要があります。それより大きいファイルでは、ターゲットがそのサイズのファイル転送に対応していればパスを使ってください。空の配列は入力を消去し、`input` と `change` を発生させます。ファイル選択画面を開くボタンも同じ入力を受け付けます。
+
+| エラー | 発生条件 |
+| --- | --- |
+| `INVALID_ARGUMENT` | 空白または存在しないパス、ランナーが検索できないディレクトリ配下のパス、無効なペイロード、パスとペイロードの混在、または合計 50 MiB 以上のペイロード。 |
+| `UNSUPPORTED_CAPABILITY` | デバイスでの呼び出し、または `setInputFilePayloads` を宣言していないエンジンでのペイロード指定。 |
+| `ACTION_FAILED` | ボタンがファイル選択画面を開かない場合。 |
+
+#### `dragTo`
+
+```ts
+dragTo(target: Locator, options?: ActionOptions): Promise<void>;
+```
+
+```ts
+await screen.getByText('Design review').dragTo(screen.getByRole('region', 'Done'));
+```
+
+| エラー | 発生条件 |
+| --- | --- |
+| `INVALID_LOCATOR` | `target` がランナーのロケーターではないか、別のターゲットの screen から作られた場合。 |
+
+#### `scrollIntoView`
+
+```ts
+scrollIntoView(options?: ActionOptions): Promise<void>;
+```
+
+```ts
+await screen.getByRole('contentinfo').scrollIntoView();
+```
+
+#### `swipe`
+
+```ts
+swipe(options: SwipeOptions & ActionOptions): Promise<void>;
+```
+
+```ts
+await screen.getByTestId('feed').swipe({ direction: 'down', momentum: 'slow' });
+```
+
+[`screen.swipe`](#screen-swipe) と同じ意味の `{ direction, momentum? }` に加え、`screen.swipe` が受け付けない `timeout` も指定できます。`{ from, to }` の形式はありません。
+
+#### `scrollTo`
+
+```ts
+scrollTo(edge: ScrollEdge, options?: ActionOptions): Promise<void>;
+```
+
+```ts
+await screen.getByTestId('feed').scrollTo('bottom');
+await screen.getByRole('list', 'Photos').scrollTo('right');
+```
+
+対象ノード、または指定した端の軸方向にスクロールする最も近い祖先を端までスクロールします。デバイスではノードのボックス内をドラッグするため、行ではなくリスト自体を指定してください。そのほかの仕様は [`screen.scrollTo`](#screen-scrollto) と同じです。
+
+### ロケーターの読み取り
+
+| メソッド | 戻り値 |
+| --- | --- |
+| [`textContent`](#textcontent) | `Promise<string \| null>` |
+| [`inputValue`](#inputvalue) | `Promise<string>` |
+| [`getAttribute`](#getattribute) | `Promise<string \| null>` |
+| [`isVisible`](#isvisible) | `Promise<boolean>` |
+| [`isHidden`](#ishidden) | `Promise<boolean>` |
+| [`isEnabled`](#isenabled) | `Promise<boolean>` |
+| [`isDisabled`](#isdisabled) | `Promise<boolean>` |
+| [`isChecked`](#ischecked) | `Promise<boolean>` |
+| [`boundingBox`](#boundingbox) | `Promise<{ x, y, width, height } \| null>` |
+| [`screenshot`](#screenshot) | `Promise<string>` |
+| [`count`](#count) | `Promise<number>` |
+| [`all`](#all) | `Promise<Locator[]>` |
+| [`allTextContents`](#alltextcontents) | `Promise<string[]>` |
+| [`waitFor`](#waitfor) | `Promise<void>` |
+
+読み取りは[一致のルール](#match-rules)に従います。`count`、`all`、`allTextContents` はその時点の状態を取得し、待機しません。
+
+機密フィールドでは、`textContent`、`inputValue`、`getAttribute`、`allTextContents` は、対応する [`expect` のマッチャー](/reference/expect#secure-fields)と同じく `POLICY_DENIED` をスローします。`isEnabled`、`isDisabled`、`isChecked`、`boundingBox` は使え、`screenshot` はフィールドをマスキングします。
+
+#### `textContent`
+
+ノードの描画済みテキストを読み取り、連続する空白を 1 つのスペースにまとめます。
+
+```ts
+textContent(): Promise<string | null>;
+```
+
+```ts
+const message = await screen.getByRole('alert').textContent();
+```
+
+- Web では、DOM の `textContent` ではなく `innerText` と同じ内容を読みます。CSS の `text-transform` が適用され、`display: none` の子孫は除外し、`<br>` はスペースになります。
+- `display: none` など、ノード自身が描画されていない場合は、`innerText` と同じく DOM のテキストを読みます。
+
+#### `inputValue`
+
+```ts
+inputValue(): Promise<string>;
+```
+
+```ts
+const email = await screen.getByLabel('Email').inputValue();
+```
+
+チェックボックスやラジオボタンの `inputValue()` と `toHaveValue` は、チェック状態にかかわらず value 属性を読み、属性がなければ `on` になります。状態を読むには `isChecked()` を使います。
+
+`inputValue()` は [`toHaveValue`](/reference/expect#tohavevalue) と同様にレンジウィジェットも読み取ります。Playwright の `inputValue()` は ARIA ウィジェットで例外を投げます。
+
+| エラー | 発生条件 |
+| --- | --- |
+| `ACTION_FAILED` | 見出しやボタンなど、値を持たないノードの場合。値が空のフィールドは `""` と読み取ります。 |
+
+#### `getAttribute`
+
+```ts
+getAttribute(name: string): Promise<string | null>;
+```
+
+```ts
+const href = await screen.getByRole('link', 'Docs').getAttribute('href');
+```
+
+デバイスでは、ノードは最大 5 つの属性を持ちます。
+
+- `label`: アクセシビリティラベル。iOS ではデバイス自身のラベルなので、プレースホルダーが切り出された空のフィールドも完全なラベルを保ちます。Android では content description、それがなければノードのテキストです。ヒントだけを表示する空の Android フィールドや、content description がヒントと等しい空の Android フィールドには `label` がありません。
+- `resource-id`: ノードのテスト ID。Android のリソース ID または iOS のアクセシビリティ識別子（Appium が `name` として読むもの）です。
+- `class`: Android のクラス名、または `XCUIElementType` 接頭辞を除いた iOS の要素型（`TextField` など、Appium が `type` として読むもの）。
+- `content-desc`: Android 専用。content description が表示テキストまたはヒントと等しい場合はありません。
+- `placeholder`: プラットフォームがヒントまたはプレースホルダーを報告する場合に存在します。
+
+Appium ページソースを返す iOS デバイスクラウドでは、どちらの値も Appium の `name` にフォールバックします。`name` は識別子、要素に識別子がなければラベルです。そのため、そこでは `resource-id` と `label` が互いの値を返すことがあり、テスト ID のみでラベルがない要素では `label` としてテスト ID が返ります。フィールドが保持するテキストには `inputValue()` を使ってください。
+
+macOS（`@e2e-dev/desktop`）では、アプリが報告する場合にノードは `label`（コントロールのアクセシブルな名前、最大 1,000 文字。テキストは `textContent` で読むため持たない）、`identifier`（開発者が付けたアクセシビリティ識別子、テスト ID でもある）、`description`（AppKit のフィールドの description によくあるように、`label` が読むアクセシブルな名前と同じ場合は省略）、`placeholder`、`hint`（ヘルプテキスト）を持ちます。パスワードフィールドでは、ほかのエンジンと同じく `getAttribute` は `POLICY_DENIED` をスローします。
+
+#### `isVisible`
+
+```ts
+isVisible(): Promise<boolean>;
+```
+
+```ts
+const open = await screen.getByRole('dialog').isVisible();
+```
+
+- 一致が 0 件の場合、または `frameLocator` のフレームがドキュメントにない場合は `false` です。
+- `visible: true` と同じ可視性の判定を使います（[非表示の重複要素](#hidden-duplicates)を参照）。
+
+| エラー | 発生条件 |
+| --- | --- |
+| `LOCATOR_AMBIGUOUS` | 複数のノードが一致した場合。 |
+
+#### `isHidden`
+
+```ts
+isHidden(): Promise<boolean>;
+```
+
+```ts
+const gone = await screen.getByTestId('spinner').isHidden();
+```
+
+厳密性は `isVisible` と同じです。一致が 0 件なら `true` です。
+
+| エラー | 発生条件 |
+| --- | --- |
+| `LOCATOR_AMBIGUOUS` | 複数のノードが一致した場合。 |
+
+#### `isEnabled`
+
+```ts
+isEnabled(): Promise<boolean>;
+```
+
+```ts
+const ready = await screen.getByRole('button', 'Pay').isEnabled();
+```
+
+#### `isDisabled`
+
+```ts
+isDisabled(): Promise<boolean>;
+```
+
+```ts
+const blocked = await screen.getByRole('button', 'Pay').isDisabled();
+```
+
+厳密性は `isEnabled` と同じです。
+
+| エラー | 発生条件 |
+| --- | --- |
+| `LOCATOR_NOT_FOUND` | 一致が 0 件の場合。 |
+| `LOCATOR_AMBIGUOUS` | 複数のノードが一致した場合。 |
+
+#### `isChecked`
+
+```ts
+isChecked(): Promise<boolean>;
+```
+
+```ts
+const remembered = await screen.getByRole('checkbox', 'Remember me').isChecked();
+```
+
+`aria-checked` のない ARIA switch のように、チェック可能なロールで状態が報告されない場合は `false` と読み取ります。
+
+| エラー | 発生条件 |
+| --- | --- |
+| `ACTION_FAILED` | ボタンや見出しなど、チェック状態を持たないノードの場合。 |
+
+#### `boundingBox`
+
+```ts
+boundingBox(): Promise<{ x: number; y: number; width: number; height: number } | null>;
+```
+
+```ts
+const map = (await screen.getByRole('image', 'Map').boundingBox())!;
+```
+
+ボックスはビューポート相対で CSS ピクセル単位、デバイスではポイント単位（Android では物理ピクセル）です。自身または祖先の `display: none` などでレイアウト上のボックスを持たないノードは `null` になります。`visibility: hidden` のノードはボックスを保持します。
+
+#### `screenshot`
+
+```ts
+screenshot(label?: string): Promise<string>;
+```
+
+```ts
+const card = await screen.getByTestId('order-summary').screenshot('summary');
+```
+
+- 保存されるファイルは [`app.screenshot`](/reference/app#screenshot) が保存する画像を一致ノードのボックスで切り抜いたもので、同じマスキングと同じピクセル密度のまま `screenshots/` 配下の試行成果物になります。
+- `label` はステップ名とファイル名に付きます。
+- ファイルの絶対パスを返します。
+- 一致ノードを先に表示範囲へスクロールします。ビューポートより大きい要素は、ビューポート内の部分だけを残します。
+- 一致ノードが可視になり、撮影の間ボックスとビューポートが静止するまで待ちます。ページによってビューポート外へ動かされた要素はスクロールして戻します。
+
+| エラー | 発生条件 |
+| --- | --- |
+| `INVALID_ARGUMENT` | `label` が文字列でない場合。 |
+| `LOCATOR_NOT_FOUND` | アクションタイムアウト内に可視の一致ノードがない、動き続けている、またはスクロールできないエンジンでビューポート外にある場合。 |
+| `LOCATOR_AMBIGUOUS` | 複数のノードが一致した場合。 |
+| `ACTION_FAILED`、`ENGINE_FAILURE` | アニメーションが止まらない Web 要素など、スクロールまたは撮影が失敗またはタイムアウトした場合。 |
+| `UNSUPPORTED_CAPABILITY` | エンジンがスクリーンショットを撮れない、または PNG 以外を書き出す場合。 |
+| `POLICY_DENIED` | iOS と Android で、画面上の機密フィールドにマスキングすべき範囲がない場合。 |
+
+#### `count`
+
+```ts
+count(): Promise<number>;
+```
+
+```ts
+const rows = await screen.getByRole('row').count();
+```
+
+一致が 0 件の場合、または `frameLocator` のフレームがドキュメントにない場合は `0` です。
+
+#### `all`
+
+クエリを 1 回解決し、ループで各行を操作できるようにします。
+
+```ts
+all(): Promise<Locator[]>;
+```
+
+```ts
+for (const row of await screen.getByRole('row').all()) {
+  await row.getByRole('checkbox').check();
+}
+```
+
+- 待機せず、一致がちょうど 1 つかも確認しません。0 件なら空の配列です。`count()` と同じく、その時点の状態を取得します。`frameLocator` のフレームがドキュメントにない場合も 0 件として扱います。アクションやアサーションであれば、そのフレームをポーリングして待ちます。
+- `all()` が返す各ロケーターは、使用時に再び解決します。ループ中に一覧が変わると、後の `nth(i)` が別の行や、存在しない位置を指すことがあります。ループの後に一覧へのアサーションを入れてください。
+
+#### `allTextContents`
+
+```ts
+allTextContents(): Promise<string[]>;
+```
+
+```ts
+expect(await screen.getByRole('listitem').allTextContents()).toEqual(['Alpha', 'Beta']);
+```
+
+- テキストは [`textContent`](#textcontent) と同じように読みます。
+- [`all`](#all) と同じく、待機せず、一致がちょうど 1 つかも確認しません。0 件なら空の配列です。
+- テキストを検証するには、ループではなく [`toHaveText([...])`](/reference/expect#locator-matchers) を使ってください。
+
+#### `waitFor`
+
+```ts
+waitFor(options?: { state?: 'attached' | 'detached' | 'visible' | 'hidden'; timeout?: number }): Promise<void>;
+```
+
+```ts
+await screen.getByTestId('spinner').waitFor({ state: 'hidden' }); // default state: 'visible'
+```
+
+| 状態 | 待機する条件 |
+| --- | --- |
+| `'visible'`（デフォルト） | 可視の一致ノードが 1 つある。 |
+| `'attached'` | 表示・非表示を問わず、一致ノードが 1 つある。 |
+| `'detached'` | 一致するノードがない。 |
+| `'hidden'` | 一致ノードが非表示、または存在しない。 |
+
+`timeout` のデフォルトは `config.actionTimeout` です。
+
+| エラー | 発生条件 |
+| --- | --- |
+| `LOCATOR_NOT_FOUND` | タイムアウトした場合。 |
+| `LOCATOR_AMBIGUOUS` | どの状態でも、複数のノードが一致した場合。 |
+| `INVALID_ARGUMENT` | それ以外の状態、または `state` と `timeout` 以外のオプションキーがある場合。対象を解決する前にスローします。 |
+
+## 一致のルール
+
+ほとんどの操作は、ちょうど 1 つの一致を必要とします。読み取りもアクションと同じく、アクションのタイムアウトまで、1 つの一致をポーリングして待ちます。その後は値の変化を待たず、現在値を返します。値が変わるまで待つには [`expect`](/reference/expect) を使ってください。
+
+エンジンがノードを古いものとして報告した場合、同じタイムアウト内で再解決します。解決処理とページ遷移が重なった場合や、読み取り中にアプリがノードを置き換えた場合が該当します。
+
+| 操作 | 一致が 0 件 | 複数の一致 |
+| --- | --- | --- |
+| アクション | タイムアウトまでポーリングし、`LOCATOR_NOT_FOUND` | `LOCATOR_AMBIGUOUS` |
+| 読み取り | タイムアウトまでポーリングし、`LOCATOR_NOT_FOUND` | `LOCATOR_AMBIGUOUS` |
+| `count()`, `all()`, `allTextContents()` | `0`, `[]`, `[]` | 件数、一致ごとのロケーター、一致ごとのテキスト |
+| `isVisible()`, `isHidden()` | `false`, `true` | `LOCATOR_AMBIGUOUS` |
+| アサーション | タイムアウトまでポーリングし、`ASSERTION_FAILED` | `LOCATOR_AMBIGUOUS` |
+| ドキュメントにないフレーム内での上記操作 | `count()`、`all()`、`allTextContents()`、`isVisible()`、`isHidden()` は 0 件と同じ。アクションと読み取りはフレームをタイムアウトまで待ち、`LOCATOR_NOT_FOUND`。アサーションは同様に待ち、`ASSERTION_FAILED` | 複数のフレームが一致すれば `LOCATOR_AMBIGUOUS` |
+
+## 型
+
+```ts
+export type Role =
+  | 'button'
+  | 'link'
+  | 'textbox'
+  | 'searchbox'
+  | 'combobox'
+  | 'listbox'
+  | 'option'
+  | 'checkbox'
+  | 'radio'
+  | 'radiogroup'
+  | 'switch'
+  | 'slider'
+  | 'spinbutton'
+  | 'progressbar'
+  | 'meter'
+  | 'image'
+  | 'heading'
+  | 'tab'
+  | 'tablist'
+  | 'tabpanel'
+  | 'menu'
+  | 'menubar'
+  | 'menuitem'
+  | 'menuitemcheckbox'
+  | 'menuitemradio'
+  | 'toolbar'
+  | 'tooltip'
+  | 'tree'
+  | 'treeitem'
+  | 'list'
+  | 'listitem'
+  | 'table'
+  | 'grid'
+  | 'row'
+  | 'rowgroup'
+  | 'rowheader'
+  | 'cell'
+  | 'gridcell'
+  | 'columnheader'
+  | 'separator'
+  | 'group'
+  | 'article'
+  | 'figure'
+  | 'form'
+  | 'status'
+  | 'alert'
+  | 'dialog'
+  | 'alertdialog'
+  | 'main'
+  | 'navigation'
+  | 'banner'
+  | 'contentinfo'
+  | 'complementary'
+  | 'region';
+
+export type RoleAlias = 'img';
+
+export type TextMatch = string | RegExp;
+
+export interface TextMatchOptions {
+  exact?: boolean;
+  visible?: boolean;
+}
+
+export interface RoleOptions extends TextMatchOptions {
+  name?: TextMatch;
+  checked?: boolean;
+  disabled?: boolean;
+  selected?: boolean;
+  expanded?: boolean;
+  pressed?: boolean;
+  level?: number;
+}
+
+export interface ActionOptions {
+  timeout?: number;
+}
+
+export interface LongPressOptions extends ActionOptions {
+  duration?: number;
+}
+
+export interface PressSequentiallyOptions extends ActionOptions {
+  delay?: number;
+}
+
+export interface SwipeOptions {
+  direction: ScrollDirection;
+  momentum?: Momentum;
+  from?: never;
+  to?: never;
+  duration?: never;
+}
+
+export interface SwipePathOptions {
+  from: ScreenPoint;
+  to: ScreenPoint;
+  duration?: number;
+  direction?: never;
+  momentum?: never;
+}
+
+export type Point = ViewportPoint; // { x: number; y: number }
+
+export type ScreenCoordinate = number | `${number}%`;
+
+export interface ScreenPoint {
+  readonly x: ScreenCoordinate;
+  readonly y: ScreenCoordinate;
+}
+
+export interface ClickOptions extends ActionOptions {
+  modifiers?: readonly KeyModifier[];
+}
+
+export type KeyModifier = 'Shift' | 'Control' | 'Alt' | 'Meta' | 'ControlOrMeta';
+
+export interface TapOptions extends ClickOptions {
+  position?: Point;
+  count?: number;
+}
+
+export type SelectOption =
+  | string
+  | { label: string; value?: never; index?: never }
+  | { value: string; label?: never; index?: never }
+  | { index: number; label?: never; value?: never };
+
+export type ScrollDirection = 'up' | 'down' | 'left' | 'right';
+
+export type ScrollEdge = 'top' | 'bottom' | 'left' | 'right';
+
+export type Momentum = 'none' | 'slow' | 'fast';
+```
+
+## 関連項目
+
+[`expect`](/reference/expect) はロケーターの状態を待ちます。[`browser`](/reference/web) フィクスチャは、CSS ロケーターとフレームの操作を追加します。

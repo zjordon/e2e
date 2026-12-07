@@ -1,0 +1,298 @@
+---
+title: 継続的インテグレーション
+sidebarTitle: CI のセットアップ
+description: "GitHub Actions、Vercel、GitLab CI/CD、Expo Workflows、Bitrise、Codemagic、Norrix など、Node を実行できる任意の CI サービスでレポートとシャーディング付きで e2e テストを実行します。"
+"og:image": "https://e2e.com/docs/images/og/ci.png?v=01be716140"
+"twitter:image": "https://e2e.com/docs/images/og/ci.png?v=01be716140"
+keywords: [CI, continuous integration, pipeline, sharding]
+---
+
+e2e は、Node 24.8 以上（Node 22 では 22.22.3 以上）、または Web テスト向けに
+[Bun](/reference/cli#bun) 1.4.3 以上を実行できる任意の CI プロバイダーで動作します。
+一般的なジョブは依存関係をインストールし、アプリまたはデバイスを起動し、`e2e run` を実行して、
+`.e2e/` をアップロードします。
+
+## CI サービスを選ぶ
+
+<CardGroup cols={2}>
+  <Card title="GitHub Actions" icon="/images/integrations/github-actions.svg" href="/ci/github-actions">
+    Web とモバイルのワークフロー。結果をプルリクエストのコメントとして投稿します。
+  </Card>
+  <Card title="Vercel Previews" icon="/images/integrations/vercel.svg" href="/ci/vercel-previews">
+    各デプロイをテストし、成功するまで本番リリースを待機させます。
+  </Card>
+  <Card title="GitLab CI/CD" icon="/images/integrations/gitlab.svg" href="/ci/gitlab">
+    Web とモバイルのジョブ。マージリクエストに結果を表示します。
+  </Card>
+  <Card title="Expo Workflows" icon="/images/integrations/expo.svg" href="/ci/eas-workflows">
+    Expo Build で Expo アプリをビルドし、iOS と Android のテストを実行します。
+  </Card>
+  <Card title="Bitrise" icon="/images/integrations/bitrise.svg" href="/ci/bitrise">
+    シミュレーターとエミュレーター用の Bitrise ステップを使う、iOS と Android のワークフロー。
+  </Card>
+  <Card title="Codemagic" icon="/images/integrations/codemagic.svg" href="/ci/codemagic">
+    Mac mini と Linux インスタンスで動く、iOS と Android のワークフロー。
+  </Card>
+  <Card title="Norrix" icon="/images/integrations/norrix.png" href="/ci/norrix">
+    Norrix で NativeScript アプリをビルドし、Norrix のシミュレーターやエミュレーターでスイートを実行します。
+  </Card>
+</CardGroup>
+
+他の CI サービスでは、[GitHub Actions](/ci/github-actions) のワークフローをコピーしてください。
+ホスト型サービスからブラウザやデバイスを借りるには、[インテグレーション](/integrations) を参照してください。
+
+## レポートをアップロードする
+
+テストが失敗したときも含め、ジョブの最後には必ず `.e2e/` をアップロードしてください。
+
+| パス | 内容 |
+| --- | --- |
+| `report.json` | 実行全体の完全な JSON レポート |
+| `junit.xml` | JUnit XML（`--reporter list,junit` 指定時）。フィルターで除外されたテストはスキップとして記録され、起動時の失敗も含まれます |
+| `results/` | トレースページ、スクリーンショット、画面ダンプ、動画（`--video` 指定時） |
+
+CI プロバイダーのテストレポート表示には `.e2e/junit.xml` を指定してください。GitLab では、
+`junit.xml` が失敗時のスクリーンショットを自動的にインラインリンクします。`.e2e/` の出力先は
+[`output`](/reference/config#output) オプションで変更できます。
+
+## モデルの認証情報
+
+`AI_GATEWAY_API_KEY` など、プロバイダーが必要とする API キーを渡します（[モデル](/models) を
+参照）。ロケーターのみのテストスイートにはモデルのキーは不要です。
+
+<Warning>
+API キーを持つジョブは、テストコード、設定、依存関係にそのキーを公開します。シークレットは信頼できる
+ブランチだけに渡してください。信頼できないプルリクエストのコードは、シークレットも書き込みトークンも
+渡さずに実行してください。[セキュリティ](/security) を参照してください。
+</Warning>
+
+キーは CI のシークレットに保存し、プロバイダーが対応している場合は利用額の上限を設定してください。
+GitHub Actions はフォークからのプルリクエストに対して自動的にシークレットを渡しません。
+
+## CI で変わる動作
+
+`CI` 環境変数が空文字列、`0`、`false` 以外の値に設定されていると、CI モードが有効になります。
+ローカルで CI の動作を試すには `CI=1 npx e2e run` を実行します。
+
+デフォルトでは、e2e はワーカー数を 1 にし、失敗したテストを 1 回リトライし、書き込みなしで
+キャッシュを読み取ります。また、CI ではフォーカスされたテスト（`.only`）が拒否され、
+`command.reuseExisting` は無視されます。詳細は [CI のデフォルト](/reference/config#ci) を
+参照してください。
+
+ワーカー数とリトライ回数のデフォルトは、フラグで変更できます。
+
+<CodeGroup>
+```bash npm
+npx e2e run --workers 4 --retries 0
+```
+
+```bash pnpm
+pnpm exec e2e run --workers 4 --retries 0
+```
+
+```bash bun
+bunx e2e run --workers 4 --retries 0
+```
+</CodeGroup>
+
+CI から [テレメトリー](/telemetry#in-ci) を送信しない場合は、ジョブの `env` に
+`E2E_TELEMETRY_DISABLED: '1'` を追加します。
+
+## モバイルのジョブ
+
+[ホスト型デバイスサービス](/mobile#hosted-devices) を使わない場合、各プラットフォームに専用のマシン、
+ビルド、デバイスが必要です。
+
+| | iOS | Android |
+| --- | --- | --- |
+| マシン | Xcode とシミュレーターランタイムがある macOS | KVM（ネストされた仮想化）が使える Linux |
+| ビルド | 署名不要の Release シミュレーター用 `.app` | Release の `.apk` |
+| デバイス | 起動済みのシミュレーター | 起動済みのエミュレーター |
+
+両プラットフォームで Release ビルドを作成してください。
+React Native や Expo のデバッグビルドは Metro から JavaScript を読み込みますが、
+これらのジョブは Metro を起動しないため、エラー画面になります。
+例は、リポジトリに `ios/` と `android/` がある React Native プロジェクトを使っています。
+これらがない Expo プロジェクトでは、先に `npx expo prebuild` を実行してください。
+
+ビルドをインストールしてから、スイートを実行します。
+
+<CodeGroup>
+```bash npm
+# iOS
+xcrun simctl install booted path/to/MyApp.app
+npx e2e run --target ios --reporter list,junit
+
+# Android
+adb install -r path/to/app.apk
+npx e2e run --target android --reporter list,junit
+```
+
+```bash pnpm
+# iOS
+xcrun simctl install booted path/to/MyApp.app
+pnpm exec e2e run --target ios --reporter list,junit
+
+# Android
+adb install -r path/to/app.apk
+pnpm exec e2e run --target android --reporter list,junit
+```
+
+```bash bun
+# iOS
+xcrun simctl install booted path/to/MyApp.app
+bunx e2e run --target ios --reporter list,junit
+
+# Android
+adb install -r path/to/app.apk
+bunx e2e run --target android --reporter list,junit
+```
+</CodeGroup>
+
+コマンドは、`ios` と `android` という 2 つのターゲットを前提にしています。
+それぞれアプリの `bundleId` を指定した `mobile()` エンジンです。
+[アプリを指定する](/mobile#point-at-your-app) を参照してください。
+スイートにビルドをインストールさせるには、`app.appPath` を設定し、`device.installApp()` を呼びます。
+
+どのサービスでも次のルールが当てはまります。
+
+- **プラットフォームごとに 1 つのジョブを使います。** Mac では `--target ios`、
+  KVM が使える Linux では `--target android` を実行します。
+  ホスト型 Mac は Apple Silicon を使い、ネストされた仮想化に対応しないため、Android エミュレーターを起動できません。
+- **デバイスの起動は独立したステップにします。** 起動済みデバイスがなければ、エンジンは agent-device に起動を依頼します。
+  ただし、新しい Linux ランナーにはエミュレーターイメージがありません。
+  ステップを分けると、起動失敗とテスト失敗も区別できます。
+- **iOS ランタイムを固定します。** 名前（`iPhone 17`）で選んだシミュレーターは、
+  マシンイメージのデフォルトの iOS を使います。アクセシビリティツリーは iOS のリリース間で変わります。
+  ランナーイメージの更新だけで、コードを変えていないのにロケーターのアサーションが失敗することがあります。
+  例では、ランタイムを指定してシミュレーターを作成し、UDID で起動します。
+  `iOS-26-5` は、イメージにあるランタイム（`xcrun simctl list runtimes`）に置き換えてください。
+- **`~/.agent-device/apple-runner/derived` をキャッシュします。** agent-device は、
+  初めてシミュレーターを操作するときに、ここで XCUITest ランナーをビルドします。
+  `~/.agent-device` 全体はキャッシュしないでください。残りは前回のデーモンの状態なので、
+  復元すると次の実行が `Failed to communicate with daemon` で止まることがあります。
+- **ローカルの記録をリプレイします。** リプレイキャッシュのキーに含まれるのはデバイスではなくアプリです。
+  自分のシミュレーターで記録したステップを CI のシミュレーターでリプレイできます。
+  [リプレイキャッシュをコミットする](/cache#commit-the-replay-cache) を参照してください。
+
+## プルリクエストのマージを制御する
+
+エージェントステップの失敗を含め、0 以外の終了コードはすべてジョブを失敗させます。失敗時にマージを
+ブロックするには、e2e ジョブを必須チェックにしてください。レポートファイルから失敗テスト数だけを
+数える方法に頼ると実行レベルのエラーを見逃します。終了コードについては
+[エラー](/reference/errors#exit-codes) を参照してください。
+
+PR チェックを高速かつ予測可能に保つには、次を守ってください。
+
+- 各 `agent.act` には 1 つの [ゴール](/core-concepts#goals) に向けたステップを与え、その後に
+  ロケーターアサーションまたは `agent.assert` を続けます。
+- [リプレイキャッシュをコミットします](/cache#commit-the-replay-cache)。これにより、記録済みの
+  `agent.act` ステップはモデル呼び出しなしでリプレイされます（キャッシュミス、引き継ぎ、
+  エージェント判定では引き続きモデルが呼び出されます）。
+- 不安定なテストに注意してください。e2e はリトライでだけ成功したテストを flaky としてマークします。
+- `--max-failures <n>` を使うと、壊れたデプロイに対して残りのテストすべてでモデル呼び出しを
+  消費する代わりに早期終了できます。
+- `--max-duration <ms>` を使うとテストの実行時間に上限を設けられます（タイマーはアプリの起動時間を
+  除き、テスト開始時に始まります）。
+
+## 影響を受けるテストだけを実行する
+
+プルリクエストで `--changed-since` を渡すと、[テストフィルター](/filters) が差分の影響を受けにくい
+テストをスキップし、リスクの高いファイルから先に実行します。フラグなし（`main` など）では
+テストスイート全体が実行されます。[デシジョンフィルターを追加する](/filters#add-the-decision-filter) を
+参照してください。
+
+## 実行時間の履歴をキャッシュする
+
+複数ワーカーで実行する場合、`e2e run` は `<output>/timings.json`（デフォルトは `.e2e/timings.json`）を
+使って最も遅いテストファイルから先に開始します。新しいチェックアウトでも高速化を維持できるよう、
+このファイルを CI キャッシュで保存・復元してください。例は
+[GitHub Actions](/ci/github-actions#cache-the-timings-history) を参照してください。
+
+- あくまで参考情報であり、ファイルの欠落や破損がテスト結果に影響することはありません。
+- 部分実行（`--grep`、`--last-failed`）では、全体を実行しなかったファイルの実行時間は上書きしません。
+- ブランチをキャッシュキーにして `main` をフォールバックにします（[シャーディング](#sharding) を使う
+  場合はシャード番号も含めます）。
+- CI のデフォルトは `workers: 1` であることに注意してください。並列化するには `workers` を設定するか
+  `--workers` を渡してください。
+
+## シャーディング
+
+テストスイートを並列の CI ジョブに分割するには `--shard <index/total>` を渡します。各マシンは
+決定論的にテストスイートを分割します。シャードのテスト数が 0 になる可能性がある場合（テストスイートより
+広いマトリックスなど）は、`--pass-with-no-tests` を追加してください。分割の詳細は
+[CLI リファレンス](/reference/cli#flags) を参照してください。
+
+GitHub Actions では、マトリックスでシャードごとに 1 ジョブを実行します。
+
+```yaml
+jobs:
+  e2e:
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3]
+    steps:
+      # ...
+      - run: npx e2e run --shard ${{ matrix.shard }}/3 --pass-with-no-tests --output .e2e/shard-${{ matrix.shard }}
+```
+
+アップロード前にシャードの失敗を再実行するには、そのシャードの元の `--output` を指定して
+`e2e run --last-failed` を実行します。そのシャードからすでに選ばれた失敗を再実行できるよう、
+`--shard` は省略してください。
+
+マトリックス全体に対して 1 つのレポートを公開するには、最終ジョブを使います。
+
+1. `if: always()` を付けて各シャードの出力ディレクトリをアップロードします。`report.json`、
+   存在する場合は `report-with-reruns.json`、および `results/` を含めます。
+2. マージ用ジョブに `needs: e2e` と `if: always()` を設定します。同じリビジョンをチェックアウトし、
+   プロジェクトをインストールして、このワークフロー実行および試行のアーティファクトを
+   `.e2e/shard-1`、`.e2e/shard-2`、`.e2e/shard-3` のように別々のディレクトリへダウンロードします。
+3. それらのディレクトリに対して [`e2e merge-reports`](/reference/cli#e2e-merge-reports) を実行します。
+   空のシャードを含め、すべてのシャードが揃っている必要があります。トレースリンクが機能し続けるよう、
+   `if: always()` でマージ後のディレクトリ全体をアップロードします。
+
+<CodeGroup>
+```bash npm
+npx e2e merge-reports .e2e/shard-* --output .e2e/merged --reporter junit,markdown
+```
+
+```bash pnpm
+pnpm exec e2e merge-reports .e2e/shard-* --output .e2e/merged --reporter junit,markdown
+```
+
+```bash bun
+bunx e2e merge-reports .e2e/shard-* --output .e2e/merged --reporter junit,markdown
+```
+</CodeGroup>
+
+`github()` などの PR 投稿レポーターは、別の `--config` を渡すなどしてマージ用ジョブだけに
+設定してください。そのジョブに投稿用の権限を付与します。マージ用設定をサブディレクトリに置く場合は、
+レポートをそのディレクトリの外に出力するため、絶対パスで `--output` を渡してください。マトリックス
+全体の失敗を再実行するには、マージ済みディレクトリをダウンロードし、そのパスを `--output` に指定して
+`--last-failed` で実行コマンドを呼び出します。
+
+## 失敗したテストを再実行する
+
+`--last-failed` は前回の実行で失敗したテストだけを再実行します（`.e2e/report.json` から
+読み取ります）。同じ CI ステップ内でつなげて実行できます。
+
+```yaml
+      - run: npx e2e run || npx e2e run --last-failed
+```
+
+再実行は元のアーティファクトを保持し、自身のものを `rerun-<n>/` に保存し、`report.json` と並べて
+結合済みの `report-with-reruns.json` を書き出します。別の CI ジョブでリトライを実行する場合は、
+前のジョブの `report.json`（完全な履歴が必要な場合は `report-with-reruns.json` と `results/` も）を
+ダウンロードしてください。
+
+## 次のステップ
+
+<CardGroup cols={2}>
+  <Card title="プルリクエストのコメント" icon="code-pull-request" href="/github">
+    実行ごとに 1 つのコメントを投稿し、再実行時に更新します。
+  </Card>
+  <Card title="CLI リファレンス" icon="terminal" href="/reference/cli">
+    フラグ、レポーター、すべての終了コードを確認します。
+  </Card>
+</CardGroup>

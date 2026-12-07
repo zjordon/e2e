@@ -2,7 +2,7 @@ import type { LanguageModel } from 'ai';
 import type { DecisionExecutorOptions } from '../src/index.ts';
 import type { ExecutorActions, ExecutorModelCall, ExecutorNode, ExecutorObservation, ExecutorPixels, JsonValue, StepExecutorContext, StepTurn } from 'e2e';
 import { expect, vi } from 'vitest';
-import { PNG } from 'pngjs';
+import { whitePng } from './png-helpers.ts';
 /** One scripted answer: the choice, its distribution, and the reported confidence. */
 export interface ScriptedAnswer {
   readonly choice: string;
@@ -51,7 +51,7 @@ export function scriptedDecision(resolve: (id: string, keys: string[], call: num
         const high = Math.min(levels.length - 1, low + 1);
         const weightHigh = score - low;
         const probabilities = answer.probabilities ?? Object.fromEntries(levels.map((level) => [level, level === String(low) ? 1 - weightHigh : level === String(high) ? weightHigh : 0]));
-        answers[id] = { type: 'score', score, probabilities };
+        answers[id] = answer.bare === true ? ({ type: 'score', score } as (typeof answers)[string]) : { type: 'score', score, probabilities };
         if (answer.confidence !== undefined) confidence[id] = answer.confidence;
         continue;
       }
@@ -81,6 +81,11 @@ export function scriptedDecision(resolve: (id: string, keys: string[], call: num
   };
   const model: AcceptedModel = options?.legacy === true ? { ...base, doEvaluate: respond } : { ...base, doDecide: respond };
   return { model, requests };
+}
+/** Answers in order, then `last` forever: a script keyed to how many times one question was asked, not to the decide call count. */
+export function inTurn(answers: readonly string[], last: string): () => string {
+  let asked = 0;
+  return () => answers[asked++] ?? last;
 }
 /** A scripted language model: returns queued texts as JSON through real generateText. */
 export function scriptedText(texts: (string | null)[]): { model: Exclude<LanguageModel, string>; prompts: unknown[] } {
@@ -122,7 +127,6 @@ export function context(options: {
   params?: Readonly<Record<string, JsonValue>>;
   secrets?: StepExecutorContext['step']['secrets'];
   vision?: StepExecutorContext['step']['vision'];
-  pixelsTainted?: boolean;
 } = {}) {
   const signal = options.signal ?? new AbortController().signal;
   const noop = vi.fn<() => Promise<void>>().mockResolvedValue(undefined);
@@ -138,9 +142,11 @@ export function context(options: {
     navigate: vi.fn<ExecutorActions['navigate']>().mockResolvedValue(undefined),
     doubleTap: noop, longPress: noop, secondaryTap: noop, hover: noop,
     drag: noop, scrollTo: noop, scrollUntil: noop, upload: noop,
-    typeText: noop, pressKey: noop, dismissKeyboard: noop,
+    typeText: noop, pressKey: noop, dismissKeyboard: noop, resize: noop, switchTab: noop, closeTab: noop,
     tapAt: vi.fn<ExecutorActions['tapAt']>().mockImplementation(async (point) => ({ point, summary: 'tap' })),
     hoverAt: vi.fn<ExecutorActions['hoverAt']>().mockImplementation(async (point) => ({ point, summary: 'hover' })),
+    dragAt: vi.fn<ExecutorActions['dragAt']>().mockImplementation(async (from, to) => ({ from, to, summary: 'drag' })),
+    swipeAt: vi.fn<ExecutorActions['swipeAt']>().mockImplementation(async (from, to) => ({ from, to, summary: 'swipe' })),
     hitTest: vi.fn<ExecutorActions['hitTest']>().mockImplementation(async (point) => ({ point, summary: 'hit' })),
   };
   const tree = options.tree ?? { id: 'root', children: [{ id: 'name', role: 'textbox', name: 'Name', value: '' }] };
@@ -154,14 +160,15 @@ export function context(options: {
   const transcripts: string[] = [];
   const ctx: StepExecutorContext = {
     step: { kind: options.kind ?? 'act', index: 0, instruction: 'Do the thing', params: options.params, secrets: options.secrets ?? [{ name: 'password', purpose: 'password' }], ...(options.vision === undefined ? {} : { vision: options.vision }) },
-    attempt: { testId: 'test', attemptId: 'attempt', index: 0, signal, memory: new Map() },
-    signal, target: { name: 'web', platform: 'web', verbs: new Set(options.verbs ?? (Object.keys(actions) as (keyof ExecutorActions)[])) },
+    attempt: { testId: 'test', attemptId: 'attempt', titlePath: [], index: 0, signal, memory: new Map() },
+    signal, target: { name: 'web', platform: 'web', verbs: new Set(options.verbs ?? (Object.keys(actions) as (keyof ExecutorActions)[])), tapModifiers: false },
     model: options.model as StepExecutorContext['model'], providerOptions: undefined,
     ledger: options.ledger ?? '', agentContext: undefined,
-    actions, observe, pixelsTainted: options.pixelsTainted ?? false,
+    actions, observe,
     attachTranscript: (text) => { transcripts.push(text); }, attachTurns: (seen) => { turns.push(...seen); }, attachScreenshot: async () => 'screenshot',
     budgets: { maxActions: 25, maxModelCalls: options.maxModelCalls ?? 25, remainingMs: () => 60000, actionsUsed: () => 0, recordModelCall: (call) => { usage.push(call ?? {}); }, runTool: (_call, body) => body() },
     ...(options.replayedPrefix === undefined ? {} : { replayedPrefix: options.replayedPrefix }),
+    read: async () => { throw new Error('unexpected style read'); },
   };
   return { ctx, usage, observe, actions, turns, transcripts };
 }
@@ -182,7 +189,5 @@ export const FIELD: ExecutorNode = { id: 'root', children: [
 ]};
 /** A decodable white screenshot of the fixture viewport. */
 export function whitePixels(): ExecutorPixels {
-  const png = new PNG({ width: 800, height: 600 });
-  png.data.fill(255);
-  return { data: new Uint8Array(PNG.sync.write(png)), mediaType: 'image/png', width: 800, height: 600, scale: 1, maskedRegionCount: 0 };
+  return { data: whitePng(800, 600), mediaType: 'image/png', width: 800, height: 600, scale: 1, maskedRegionCount: 0 };
 }

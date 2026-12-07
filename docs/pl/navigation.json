@@ -1,0 +1,28 @@
+{
+  "tabs": {
+    "Documentation": "Dokumentacja",
+    "Reference": "Referencja",
+    "Examples": "Przykłady"
+  },
+  "groups": {
+    "Get started": "Pierwsze kroki",
+    "Platforms": "Platformy",
+    "Frameworks": "Frameworki",
+    "Features": "Funkcje",
+    "Models and agents": "Modele i agenci",
+    "Run in CI": "Uruchamianie w CI",
+    "Integrations": "Integracje",
+    "Extend": "Rozszerzanie",
+    "Engines": "Silniki",
+    "Guides": "Poradniki",
+    "Migrate": "Migracja",
+    "Test API": "API testów",
+    "Project": "Projekt",
+    "Browsers": "Przeglądarki",
+    "Devices": "Urządzenia",
+    "Browsers and devices": "Przeglądarki i urządzenia",
+    "Email": "E-mail",
+    "API emulators": "Emulatory API",
+    "Ecosystem": "Ekosystem"
+  }
+}

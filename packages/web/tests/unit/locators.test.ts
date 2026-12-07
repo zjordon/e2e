@@ -6,8 +6,8 @@
 
 import type { Locator as PwLocator, Page } from 'playwright-core';
 import { describe, expect, it } from 'vitest';
-import type { LocatorExpression, TextPattern } from 'e2e/engine';
-import { applyPostSteps, projectExpression as projectWith, type PostStep } from '../../src/locators.ts';
+import type { LocatorExpression, TextPattern } from '@e2e-dev/core/engine';
+import { applyPostSteps, frameSelectors, projectExpression as projectWith, type PostStep } from '../../src/locators.ts';
 
 /** A chain-recording stand-in for a Playwright locator. */
 interface FakeLocator {
@@ -28,12 +28,15 @@ function fakeLocator(chain: readonly string[]): PwLocator {
       fakeLocator([...chain, `label(${String(text)}${options?.exact ? ',exact' : ''})`]),
     getByText: (text: string | RegExp, options?: { exact?: boolean }) =>
       fakeLocator([...chain, `text(${String(text)}${options?.exact ? ',exact' : ''})`]),
-    filter: (options: { hasText?: string | RegExp; has?: PwLocator; visible?: boolean }) =>
+    getByPlaceholder: (text: string | RegExp, options?: { exact?: boolean }) =>
+      fakeLocator([...chain, `placeholder(${String(text)}${options?.exact ? ',exact' : ''})`]),
+    filter: (options: { hasText?: string | RegExp; has?: PwLocator; hasNot?: PwLocator; visible?: boolean }) =>
       fakeLocator([
         ...chain,
         `filter(${[
           options.hasText === undefined ? '' : `hasText=${String(options.hasText)}`,
           options.has === undefined ? '' : `has=${chainOf(options.has).join('>')}`,
+          options.hasNot === undefined ? '' : `hasNot=${chainOf(options.hasNot).join('>')}`,
           options.visible === undefined ? '' : `visible=${String(options.visible)}`,
         ]
           .filter((part) => part !== '')
@@ -42,6 +45,7 @@ function fakeLocator(chain: readonly string[]): PwLocator {
     first: () => fakeLocator([...chain, 'first']),
     last: () => fakeLocator([...chain, 'last']),
     nth: (index: number) => fakeLocator([...chain, `nth(${String(index)})`]),
+    or: (other: PwLocator) => fakeLocator([...chain, `or(${chainOf(other).join('>')})`]),
   };
   return self as unknown as PwLocator;
 }
@@ -53,7 +57,12 @@ function chainOf(locator: PwLocator): readonly string[] {
 const page = fakeLocator([]) as unknown as Page;
 
 /** Projects with the default test-id attribute; the attribute itself is exercised in its own case. */
-const projectExpression = (target: Page, expression: LocatorExpression) => projectWith(target, expression, 'data-testid');
+const projectExpression = (target: Page, expression: LocatorExpression) =>
+  projectWith(target, expression, { testIdAttribute: 'data-testid', frameHidden: false });
+
+/** Projects with a test-id attribute of the case's own. */
+const projectWithTestId = (target: Page, expression: LocatorExpression, testIdAttribute: string) =>
+  projectWith(target, expression, { testIdAttribute, frameHidden: false });
 
 /** The step every semantic query part starts from: its scope plus the closed shadow roots under it. */
 const ROOTS = 'locator(e2e-roots=)';
@@ -98,12 +107,57 @@ describe('projectExpression', () => {
     expect(chainOf(scoped.locator)).toEqual([EXACT_LABEL, 'first', ROOTS, 'role(textbox)']);
     const rows = projectExpression(page, { kind: 'filter', source: textbox, has: label });
     expect(chainOf(rows.locator)).toEqual([ROOTS, 'role(textbox)', `filter(has=${EXACT_LABEL})`]);
+    const without = projectExpression(page, { kind: 'filter', source: textbox, hasNot: label });
+    expect(chainOf(without.locator)).toEqual([ROOTS, 'role(textbox)', `filter(hasNot=${EXACT_LABEL})`]);
+    const both = projectExpression(page, { kind: 'filter', source: textbox, has: label, hasNot: label });
+    expect(chainOf(both.locator)).toEqual([ROOTS, 'role(textbox)', `filter(has=${EXACT_LABEL},hasNot=${EXACT_LABEL})`]);
     // A substring label query keeps Playwright's own matching.
     const loose = projectExpression(page, {
       kind: 'query',
       query: { kind: 'label', value: { kind: 'string', value: 'Display', exact: false } },
     });
     expect(loose.name).toBeNull();
+  });
+
+  it('projects a string placeholder query onto a whitespace-normalized pattern, and a RegExp as written', () => {
+    const placeholder = (value: TextPattern) => chainOf(projectExpression(page, { kind: 'query', query: { kind: 'placeholder', value } }).locator);
+    expect(placeholder({ kind: 'string', value: '  Search  products\n', exact: true })).toEqual([
+      ROOTS,
+      'placeholder(/^\\s*Search\\s+products\\s*$/u)',
+    ]);
+    // Substring is case-insensitive with Unicode case folding; `u`/`iu` routes quotes and `>>` through selectorSafeRegExp.
+    expect(placeholder({ kind: 'string', value: 'Say "hi" >> now', exact: false })).toEqual([
+      ROOTS,
+      'placeholder(/Say\\s+\\x22hi\\x22\\s+>\\x3e\\s+now/iu)',
+    ]);
+    expect(placeholder({ kind: 'string', value: 'Example: {"name":""}', exact: true })).toEqual([
+      ROOTS,
+      'placeholder(/^\\s*Example:\\s+\\{\\x22name\\x22:\\x22\\x22\\}\\s*$/u)',
+    ]);
+    expect(placeholder({ kind: 'string', value: "e.g. 5' 10''", exact: true })).toEqual([
+      ROOTS,
+      'placeholder(/^\\s*e\\.g\\.\\s+5\\x27\\s+10\\x27\\x27\\s*$/u)',
+    ]);
+    expect(placeholder({ kind: 'string', value: '""', exact: false })).toEqual([ROOTS, 'placeholder(/\\x22\\x22/iu)']);
+    expect(placeholder({ kind: 'string', value: "10''", exact: false })).toEqual([ROOTS, 'placeholder(/10\\x27\\x27/iu)']);
+    expect(placeholder({ kind: 'string', value: 'a/b (c) [d]*', exact: true })).toEqual([
+      ROOTS,
+      'placeholder(/^\\s*a\\/b\\s+\\(c\\)\\s+\\[d\\]\\*\\s*$/u)',
+    ]);
+    // Backslashes stay literal escapes under `u`; quotes become hex escapes so Playwright does not rewrite the pattern.
+    expect(placeholder({ kind: 'string', value: 'a\\\\"', exact: true })).toEqual([ROOTS, 'placeholder(/^\\s*a\\\\\\\\\\x22\\s*$/u)']);
+    expect(placeholder({ kind: 'string', value: 'a\\', exact: true })).toEqual([ROOTS, 'placeholder(/^\\s*a\\\\\\s*$/u)']);
+    // Empty or whitespace-only exact queries collapse to a single `\\s*` to avoid quadratic backtracking.
+    expect(placeholder({ kind: 'string', value: '', exact: true })).toEqual([ROOTS, 'placeholder(/^\\s*$/u)']);
+    expect(placeholder({ kind: 'string', value: '   \t\n ', exact: true })).toEqual([ROOTS, 'placeholder(/^\\s*$/u)']);
+    expect(placeholder({ kind: 'string', value: '', exact: false })).toEqual([ROOTS, 'placeholder(/(?:)/iu)']);
+    expect(placeholder({ kind: 'string', value: '   ', exact: false })).toEqual([ROOTS, 'placeholder(/(?:)/iu)']);
+    // Unicode case folding uses `iu`.
+    expect(placeholder({ kind: 'string', value: 'straße', exact: false })).toEqual([ROOTS, 'placeholder(/straße/iu)']);
+    expect(placeholder({ kind: 'string', value: 'scale k', exact: false })).toEqual([ROOTS, 'placeholder(/scale\\s+k/iu)']);
+    expect(placeholder({ kind: 'string', value: '𐐨', exact: false })).toEqual([ROOTS, 'placeholder(/𐐨/iu)']);
+    expect(placeholder({ kind: 'regexp', source: 'Search {2}products', flags: '' })).toEqual([ROOTS, 'placeholder(/Search {2}products/)']);
+    expect(placeholder({ kind: 'regexp', source: '"" >>', flags: 'u' })).toEqual([ROOTS, 'placeholder(/\\x22\\x22 >\\x3e/u)']);
   });
 
   it('narrows a visible query inside the selector for every kind, CSS candidates included', () => {
@@ -137,20 +191,38 @@ describe('projectExpression', () => {
     ]);
   });
 
+  it('narrows a visible or role query inside a hidden frame to nothing, wherever it sits, and leaves other queries alone', () => {
+    const button = (visible?: true): LocatorExpression => ({
+      kind: 'query',
+      query: { kind: 'role', value: { kind: 'string', value: 'button', exact: true }, ...(visible ? { visible } : {}) },
+    });
+    const inHiddenFrame = (expression: LocatorExpression) =>
+      chainOf(projectWith(page, expression, { testIdAttribute: 'data-testid', frameHidden: true }).locator);
+    expect(inHiddenFrame(button(true))).toEqual([ROOTS, 'role(button)', 'locator(css=:not(*))']);
+    expect(inHiddenFrame({ kind: 'index', source: button(true), index: 'first' })).toEqual([
+      ROOTS, 'role(button)', 'locator(css=:not(*))', 'first',
+    ]);
+    expect(inHiddenFrame(button())).toEqual([ROOTS, 'role(button)', 'locator(css=:not(*))']);
+    const text: LocatorExpression = { kind: 'query', query: { kind: 'text', value: { kind: 'string', value: 'Save', exact: true } } };
+    expect(inHiddenFrame(text)).toEqual([ROOTS, 'text(Save,exact)']);
+    const visibleText: LocatorExpression = { kind: 'query', query: { ...text.query, visible: true } };
+    expect(inHiddenFrame(visibleText)).toEqual([ROOTS, 'text(Save,exact)', 'locator(css=:not(*))']);
+  });
+
   it('projects a testId query onto the configured attribute, encoded as getByTestId encodes it', () => {
     const testId = (value: TextPattern): LocatorExpression => ({
       kind: 'query',
       query: { kind: 'testId', value },
     });
-    const exact = projectWith(page, testId({ kind: 'string', value: 'save "draft"', exact: true }), 'data-qa');
+    const exact = projectWithTestId(page, testId({ kind: 'string', value: 'save "draft"', exact: true }), 'data-qa');
     expect(chainOf(exact.locator)).toEqual([ROOTS, 'locator(internal:testid=[data-qa="save \\"draft\\""s])']);
     // A string is always an exact match, whatever `exact` says: getByTestId has no substring mode.
-    const loose = projectWith(page, testId({ kind: 'string', value: 'save', exact: false }), 'data-qa');
+    const loose = projectWithTestId(page, testId({ kind: 'string', value: 'save', exact: false }), 'data-qa');
     expect(chainOf(loose.locator)).toEqual([ROOTS, 'locator(internal:testid=[data-qa="save"s])']);
-    const pattern = projectWith(page, testId({ kind: 'regexp', source: '^row-\\d+$', flags: 'i' }), 'data-test-id');
+    const pattern = projectWithTestId(page, testId({ kind: 'regexp', source: '^row-\\d+$', flags: 'i' }), 'data-test-id');
     expect(chainOf(pattern.locator)).toEqual([ROOTS, 'locator(internal:testid=[data-test-id=/^row-\\d+$/i])']);
     // An attribute with a comma is quoted, as Playwright quotes it.
-    const quoted = projectWith(page, testId({ kind: 'string', value: 'x', exact: true }), 'a,b');
+    const quoted = projectWithTestId(page, testId({ kind: 'string', value: 'x', exact: true }), 'a,b');
     expect(chainOf(quoted.locator)).toEqual([ROOTS, 'locator(internal:testid=["a,b"="x"s])']);
   });
 
@@ -178,6 +250,11 @@ describe('projectExpression', () => {
       query: { kind: 'role', value: { kind: 'string', value: 'image', exact: true }, name: { kind: 'string', value: 'Map', exact: true } },
     };
     expect(chainOf(projectExpression(page, image).locator)).toEqual([ROOTS, exactRoleName('img', 'Map')]);
+    const emptyRole: LocatorExpression = {
+      kind: 'query',
+      query: { kind: 'role', value: { kind: 'string', value: 'button', exact: true }, name: { kind: 'string', value: '', exact: true } },
+    };
+    expect(chainOf(projectExpression(page, emptyRole).locator)).toEqual([ROOTS, 'role(button,{"name":"/^[\\\\s\\\\p{Co}]*$/u"})']);
     const tablist: LocatorExpression = {
       kind: 'query',
       query: { kind: 'role', value: { kind: 'string', value: 'tablist', exact: true } },
@@ -213,12 +290,15 @@ describe('projectExpression', () => {
     expect(projected.steps).toEqual([{ kind: 'index', index: 0 }]);
   });
 
-  it('rejects a displayValue query as a scope or has-filter, and names only those cases', () => {
-    const message = 'displayValue queries cannot scope child queries or serve as a has-filter in this engine';
+  it('rejects a displayValue query as a scope, a has filter, or a hasNot filter, and names only those cases', () => {
+    const message = 'displayValue queries cannot scope child queries or serve as a has or hasNot filter in this engine';
     expect(() => projectExpression(page, { ...textbox, scope: shared })).toThrow(
       expect.objectContaining({ code: 'UNSUPPORTED_CAPABILITY', message }),
     );
     expect(() => projectExpression(page, { kind: 'filter', source: textbox, has: shared })).toThrow(
+      expect.objectContaining({ code: 'UNSUPPORTED_CAPABILITY', message }),
+    );
+    expect(() => projectExpression(page, { kind: 'filter', source: textbox, hasNot: shared })).toThrow(
       expect.objectContaining({ code: 'UNSUPPORTED_CAPABILITY', message }),
     );
   });
@@ -249,6 +329,19 @@ describe('projectExpression', () => {
       }),
     ).toThrow(expect.objectContaining({ code: 'UNSUPPORTED_CAPABILITY' }));
   });
+
+  it('projects a union onto Playwright or, and rejects a displayValue branch', () => {
+    const button: LocatorExpression = {
+      kind: 'query',
+      query: { kind: 'role', value: { kind: 'string', value: 'button', exact: true } },
+    };
+    const projected = projectExpression(page, { kind: 'union', left: textbox, right: button });
+    expect(chainOf(projected.locator)).toEqual([ROOTS, 'role(textbox)', `or(${ROOTS}>role(button))`]);
+    expect(projected.steps).toEqual([]);
+    expect(() => projectExpression(page, { kind: 'union', left: shared, right: textbox })).toThrow(
+      expect.objectContaining({ code: 'UNSUPPORTED_CAPABILITY', retryable: false }),
+    );
+  });
 });
 
 describe('applyPostSteps', () => {
@@ -274,5 +367,22 @@ describe('applyPostSteps', () => {
     expect(kept).toEqual(['c']);
     expect(asked).toEqual(['c:x']);
     expect(await applyPostSteps(matches, [index('first'), filter], never)).toEqual([]);
+  });
+});
+
+describe('frameSelectors', () => {
+  const inFrame = (selector: string): LocatorExpression => ({ kind: 'frame', selector, source: textbox });
+
+  it('lists the frames along an expression, outermost first', () => {
+    expect(frameSelectors({ kind: 'frame', selector: '#outer', source: inFrame('#inner') })).toEqual(['#outer', '#inner']);
+    expect(frameSelectors({ kind: 'union', left: inFrame('#left'), right: inFrame('#left') })).toEqual(['#left']);
+  });
+
+  it('rejects a union whose branches live in different documents', () => {
+    for (const right of [inFrame('#right'), textbox]) {
+      expect(() => frameSelectors({ kind: 'union', left: inFrame('#left'), right })).toThrow(
+        expect.objectContaining({ code: 'UNSUPPORTED_CAPABILITY', retryable: false }),
+      );
+    }
   });
 });

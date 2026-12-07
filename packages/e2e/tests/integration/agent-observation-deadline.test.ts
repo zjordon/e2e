@@ -2,7 +2,7 @@
 
 import { setTimeout } from 'node:timers/promises';
 import { describe, expect, it } from 'vitest';
-import type { StepExecutor } from '../../src/agent/executor.ts';
+import type { StepExecutor } from '@e2e-dev/core/lib/agent/executor';
 import { createFakeEngine, FAKE_APP, FAKE_APP_URL } from '../helpers/fake-engine.ts';
 import { runProject } from '../helpers/run-project.ts';
 
@@ -16,6 +16,7 @@ describe('the action change deadline', () => {
     let scrolled = false;
     let captures = 0;
     const fake = createFakeEngine({
+      platform: 'ios',
       actions: ['swipe'],
       tree: {
         ref: { id: 'root', revision: '' }, role: 'document',
@@ -42,7 +43,7 @@ describe('the action change deadline', () => {
     const { outcome, project } = await runProject({ 'tests/observe.e2e.ts': SUITE }, {
       appUrl: FAKE_APP_URL,
       config: {
-        targets: [{ name: 'device', platform: 'ios', engine: fake.engine, app: FAKE_APP }],
+        targets: [{ name: 'device', engine: fake.engine, app: FAKE_APP }],
         agents: { default: { executor } }, cache: 'off',
       },
     });

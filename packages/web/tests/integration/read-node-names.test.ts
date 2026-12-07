@@ -1,12 +1,12 @@
 /** The real reader names unlabeled text controls by placeholder, controls by their descendants, and reports a cut walk. */
 
-import { chromium, type Browser, type ElementHandle, type Page } from 'playwright-core';
+import { chromium, type Browser, type Page } from 'playwright-core';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import type { SemanticNode } from 'e2e/engine';
+import type { SemanticNode } from '@e2e-dev/core/engine';
 import { CLOSED_SHADOW_ROOTS_INIT_SCRIPT } from '../../src/closed-shadow.ts';
 import { captureDocument } from '../../src/observation.ts';
-import { readSemanticsFunction } from '../../src/in-page/read-semantics.ts';
-import { SECURE_FIELD_SELECTOR } from '../../src/read-node.ts';
+import { readSemanticsFunction, SECURE_FIELD_SELECTOR } from '@e2e-dev/dom';
+import { Published } from '../helpers/published.ts';
 
 let browser: Browser;
 let page: Page;
@@ -23,18 +23,18 @@ afterAll(async () => {
 /** One observation of the page through the same capture the engine uses. */
 async function capture(budget = 100) {
   let nextId = 1;
-  const published = new Map<string, ElementHandle<Element>>();
+  const published = new Published();
   const captured = await captureDocument(
     {
       testIdAttribute: 'data-testid',
       site: undefined,
       reserveIds: (count) => { const first = nextId; nextId += count; return first; },
-      commit: (id, element) => { published.set(id, element); },
+      commit: published.commit,
     },
     page,
     { framePath: [], budget, deadline: Date.now() + 10_000, signal: new AbortController().signal },
   );
-  await Promise.all([...published.values()].map((element) => element.dispose()));
+  published.dispose();
   return captured;
 }
 
@@ -260,6 +260,31 @@ describe('names from content and precedence', () => {
     expect(JSON.stringify(reads)).not.toContain('hunter2');
   });
 
+  it('leaves noscript fallback markup out of names and label text, as the role and label selectors do', async () => {
+    await page.setContent(`
+      <a href="#" data-testid="lazy-image"><img alt=""><noscript><img src="shoe.jpg" alt="Running shoe"></noscript>Running shoe</a>
+      <button data-testid="button"><noscript>Enable JavaScript</noscript>Buy</button>
+      <span id="coupon">Coupon<noscript> code</noscript></span><input aria-labelledby="coupon" data-testid="referenced">
+      <label for="q">Search<noscript> (needs JavaScript)</noscript></label><input id="q" data-testid="label-for">
+    `);
+    const { tree } = await capture();
+    const byTestId = new Map(flatten(tree).map((node) => [node.testId, node]));
+    const cases: readonly [testId: string, role: 'link' | 'button' | 'textbox', name: string][] = [
+      ['lazy-image', 'link', 'Running shoe'],
+      ['button', 'button', 'Buy'],
+      ['referenced', 'textbox', 'Coupon'],
+      ['label-for', 'textbox', 'Search'],
+    ];
+    for (const [testId, role, name] of cases) {
+      expect(byTestId.get(testId), testId).toMatchObject({ role, name });
+      expect(await locatedTestId(role, name), name).toBe(testId);
+    }
+    const options = { testIdAttribute: 'data-testid', secureFieldSelector: SECURE_FIELD_SELECTOR, mode: { kind: 'node' as const } };
+    const labelFor = await page.locator('[data-testid="label-for"]').evaluate(readSemanticsFunction<typeof options.mode>, options);
+    expect(labelFor.labels).toEqual(['Search']);
+    expect(await page.getByLabel('Search', { exact: true }).getAttribute('data-testid')).toBe('label-for');
+  });
+
   it('reads aria-labelledby before aria-label, and either before a label element', async () => {
     await page.setContent(`
       <span id="heading">Shipping address</span>
@@ -355,6 +380,46 @@ describe('names from content and precedence', () => {
     for (const [testId, name] of cases) {
       expect(byTestId.get(testId), testId).toMatchObject({ role: 'button', name });
       expect(await locatedTestId('button', name), name).toBe(testId);
+    }
+  });
+
+  it('reads a descendant\'s content only when its role is named from content or is text or structure', async () => {
+    await page.setContent(`
+      <ul role="tree" aria-label="Files">
+        <li role="treeitem" aria-expanded="true" data-testid="parent"><span>src</span>
+          <ul role="group">
+            <li role="treeitem" aria-expanded="true" data-testid="nested"><span>lib</span><ul role="group"><li role="treeitem">a.ts</li></ul></li>
+          </ul>
+        </li>
+      </ul>
+      <div role="tablist"><button role="tab" aria-selected="true" data-testid="badge">Inbox <span role="status">3</span></button></div>
+      <button data-testid="emoji"><span role="img">*</span> Party</button>
+      <a href="#" data-testid="figure"><figure><img src="${PIXEL}" alt="Cat"><figcaption>A cat</figcaption></figure></a>
+      <a href="#" title="Open story" data-testid="article"><article>Story</article></a>
+      <a href="#" title="Quote" data-testid="blockquote"><blockquote>Quote text</blockquote></a>
+      <a href="#" data-testid="address"><address>1 Main St</address></a>
+      <h2 data-testid="note">Title <span role="note" title="Aside">Note text</span></h2>
+      <a href="#" data-testid="structure"><p>Read <strong>more</strong></p><ul><li>about it</li></ul></a>
+      <button aria-labelledby="reference" data-testid="reference">x</button><span id="reference">Sent <span role="status">4</span></span>
+    `);
+    const { tree } = await capture();
+    const byTestId = new Map(flatten(tree).map((node) => [node.testId, node]));
+    const cases: readonly [testId: string, role: string, name: string][] = [
+      ['parent', 'treeitem', 'src'],
+      ['nested', 'treeitem', 'lib'],
+      ['badge', 'tab', 'Inbox'],
+      ['emoji', 'button', 'Party'],
+      ['figure', 'link', 'A cat'],
+      ['article', 'link', 'Open story'],
+      ['blockquote', 'link', 'Quote'],
+      ['address', 'link', '1 Main St'],
+      ['note', 'heading', 'Title Aside'],
+      ['structure', 'link', 'Read more about it'],
+      ['reference', 'button', 'Sent 4'],
+    ];
+    for (const [testId, role, name] of cases) {
+      expect(byTestId.get(testId), testId).toMatchObject({ role, name });
+      expect(await locatedTestId(role, name), name).toBe(testId);
     }
   });
 

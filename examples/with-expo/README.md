@@ -22,6 +22,16 @@ For native builds, follow [Expo's setup guide](https://docs.expo.dev/get-started
 Start a simulator or emulator before building. Rebuild after app changes.
 After config changes, run `npx expo prebuild` to update existing native projects.
 
+Before a native run, check the setup for that platform:
+
+```bash
+npx e2e doctor --target ios
+```
+
+`e2e doctor` checks Node, the config, agent-device, the platform's toolchain,
+and the devices. With one booted simulator, emulator, or device, it also checks
+that the app is installed. Use `--target android` for Android.
+
 ## Agent tests
 
 Set a [Vercel AI Gateway](https://vercel.com/docs/ai-gateway) key:
@@ -35,7 +45,9 @@ Without the key, the agent tests skip. Add `-- --no-cache` to use fresh
 model calls. Results are in `.e2e/report.json`.
 
 See [e2e.config.ts](e2e.config.ts) and [tests/](tests/) for the setup.
-For your own app, follow the [Quickstart](https://e2e.tester.army/docs/quickstart).
+For your own app, follow the [Quickstart](https://e2e.com/docs/quickstart).
 
-Last checked on 2026-10-05 with Expo SDK 57, e2e 0.16.0,
-@e2e-dev/web 0.11.2 and @e2e-dev/mobile 0.9.2.
+Last checked on 2026-11-23 with Expo SDK 57, e2e 0.24.0, @e2e-dev/web 0.16.1,
+@e2e-dev/mobile 0.12.8, and Xcode 27.2 on an iOS 27.2 simulator.
+`npx e2e doctor --target ios` passed, and the three locator tests passed on
+iOS and web. The agent tests and Android were not run.

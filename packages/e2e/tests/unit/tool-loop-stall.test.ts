@@ -2,18 +2,18 @@ import { generateText } from 'ai';
 import * as ai from 'ai';
 import { describe, expect, it, vi } from 'vitest';
 import { z } from 'zod';
-import { withStallGuard } from '../../src/agent/model/stall.ts';
-import { asSdkLanguageModel } from '../../src/agent/ai-sdk.ts';
-import { defineTool } from '../../src/agent/tool.ts';
-import { resolveConfig } from '../../src/config/resolve.ts';
-import { defineEngine } from '../../src/engine/index.ts';
-import { createEngineSession } from '../../src/engine/session.ts';
-import { Deadline } from '../../src/internal/time.ts';
-import { AttemptBudget } from '../../src/run/budget.ts';
-import { createFixtures } from '../../src/run/fixtures.ts';
-import { StepRecorder } from '../../src/run/steps.ts';
-import { WorkerModels } from '../../src/run/worker-models.ts';
-import type { E2EConfig } from '../../src/types.ts';
+import { withStallGuard } from '@e2e-dev/core/lib/agent/model/stall';
+import { asSdkLanguageModel } from '@e2e-dev/core/lib/agent/ai-sdk';
+import { defineTool } from '@e2e-dev/core/lib/agent/tool';
+import { resolveConfig } from '../../src/config/resolve-run.ts';
+import { defineEngine } from '@e2e-dev/core/lib/engine/index';
+import { createEngineSession } from '@e2e-dev/core/lib/engine/session';
+import { Deadline } from '@e2e-dev/core/lib/internal/time';
+import { AttemptBudget } from '@e2e-dev/core/lib/run/budget';
+import { createFixtures } from '@e2e-dev/core/lib/run/fixtures';
+import { StepRecorder } from '@e2e-dev/core/lib/run/steps';
+import { WorkerModels } from '@e2e-dev/core/lib/run/worker-models';
+import type { E2EConfig } from '../../src/run-types.ts';
 import { runAgentStepsOnFakeTime } from '../helpers/agent-fake-time.ts';
 import { installFakeLoopModel } from '../helpers/fake-loop-model.ts';
 import { judgment } from '../helpers/fake-model.ts';
@@ -21,7 +21,7 @@ import { createScriptedInstance, scriptedResult } from '../helpers/scripted-mode
 import { snapshot } from '../helpers/snapshot.ts';
 
 // The loop and the judgment adapter take the production bound; a test waits 50 ms for a stall, not 120 s.
-vi.mock(import('../../src/agent/model/stall.ts'), async (importOriginal) => {
+vi.mock(import('@e2e-dev/core/lib/agent/model/stall'), async (importOriginal) => {
   const stall = await importOriginal();
   return { withStallGuard: (sdk, model, onStall, stallMs = 50) => stall.withStallGuard(sdk, model, onStall, stallMs) };
 });
@@ -95,9 +95,9 @@ const peek = defineTool({ inputSchema: z.object({}), execute: async () => 'looke
 
 /** A real fixture graph with an in-memory engine and no runner process or model provider. */
 function runtime(overrides: Partial<E2EConfig>) {
-  const engine = defineEngine({ name: 'fake', version: '1', spiVersion: 1, observe: async () => snapshot([]) });
+  const engine = defineEngine({ name: 'fake', version: '1', spiVersion: 1, platform: 'custom', observe: async () => snapshot([]) });
   const config = resolveConfig(
-    { targets: [{ name: 'fake', platform: 'custom', engine }], cache: 'off', ...overrides },
+    { targets: [{ name: 'fake', engine }], cache: 'off', ...overrides },
     { projectRoot: process.cwd(), env: {} },
   );
   const signal = new AbortController().signal;
@@ -110,7 +110,7 @@ function runtime(overrides: Partial<E2EConfig>) {
     budget: new AttemptBudget(signal, new Deadline(10_000)),
     runId: 'run',
     attemptId: 'attempt',
-    attempt: { testId: 'test', attemptId: 'attempt', index: 0, signal, memory: new Map() },
+    attempt: { testId: 'test', attemptId: 'attempt', titlePath: [], index: 0, signal, memory: new Map() },
     artifacts: { dir: '/tmp', register: () => 'artifact', link: () => 'artifact' },
     priorSteps: () => steps.completed(),
     agentContext: undefined,

@@ -1,0 +1,304 @@
+---
+title: 缓存
+description: "无需调用模型即可从回放缓存中回放已验证的智能体操作，并在 UI 变化时由智能体接管。"
+"og:image": "https://e2e.com/docs/images/og/cache.png?v=d035986b13"
+"twitter:image": "https://e2e.com/docs/images/og/cache.png?v=d035986b13"
+keywords: [replay cache, cost, speed]
+---
+
+import { VideoCard } from '../snippets/video-card.jsx';
+
+回放缓存会在后续检查确认结果后，保存通过的 `agent.act()` 步骤中的操作。在后续运行中，e2e 会回放这些操作，无需调用模型。如果 UI 发生变化，元素或预期的结束状态不再匹配，智能体会从当前屏幕接管。参阅[自修复测试](/self-healing)。
+
+<VideoCard
+  id="FHTMtH0v4SI"
+  title="e2e 的智能体缓存如何工作？"
+  subtitle="在这个视频中，Kacper 演示 e2e 如何在不调用模型的情况下回放智能体的操作，以及应用变化时会发生什么。"
+/>
+
+`agent.assert`、`agent.waitFor` 和 `agent.extract` 始终实时执行。运行摘要会列出 `agent.act` 步骤的处理情况：
+
+```text
+           AI  4.1k tokens · 2 model calls · openai/gpt-6-luna-fast
+        Cache  4 replayed · 1 handed off · 1 missed · 1 not saved
+```
+
+`not saved` 统计通过但未写入录制记录的步骤数，通常是因为步骤之后没有断言，或者步骤没有造成可见的 UI 变化。
+
+## 何时写入录制记录
+
+请始终在测试结束时添加断言。在 `read-write` 模式下，只有当后续验证检查通过时，e2e 才会在测试结束时保存 `agent.act` 录制记录。末尾的一次检查可以确认它之前的所有 `agent.act`。
+
+```ts title="tests/cart.e2e.ts"
+import { expect, test } from 'e2e';
+
+test('adds an item', async ({ app, agent, screen }) => {
+  await app.open('/cart');
+
+  await agent.act('add one item to the cart');
+
+  await expect(screen.getByRole('status')).toHaveText('1 item');
+});
+```
+
+| 视为验证 | 不视为验证 |
+| --- | --- |
+| `expect(locator).toHaveText(...)` 和其他定位器匹配器 | 针对普通值的 `expect(value).toBe(...)` |
+| `expect(browser).toHaveURL(...)` 和其他引擎断言 | `expect.poll(...)` |
+| `locator.waitFor()`、`browser.waitForURL()` | `locator.textContent()` 和其他读取操作 |
+| `agent.assert(...)`、`agent.waitFor(...)` | `agent.extract(...)`、另一个 `act`，或仅仅通过 |
+
+在 JSON 报告中，`step.cache.write` 记录了条目的处理结果：
+
+| `step.cache.write` | 含义 |
+| --- | --- |
+| `saved` | 已录制，供后续运行使用。 |
+| `kept` | 现有条目保持原样。 |
+| `unconfirmed` | 未保存，因为该步骤之后没有验证检查通过。 |
+| `evicted` | 已删除，因为回放失败、需要修复，或在失败前未得到确认。 |
+| `no-change` | 未保存，因为没有可见控件或路由发生变化（包括仅操作[跨源 iframe](/reference/web#framelocator) 的步骤）。这类步骤每次运行都实时执行。 |
+| `not-written` | 未保存，因为缓存存储拒绝了写入（例如超过大小限制）。 |
+
+如果测试在中途失败，e2e 仍会保存此前已确认的步骤，并移除损坏的回放记录。要在调试失败断言时保留准备步骤，可以在准备之后添加一个简短的 `locator.waitFor()`。取消运行不会修改缓存。
+
+<Accordion title="模型无法响应导致的失败">
+如果测试失败仅仅是因为无法连接模型（未配置模型、API 密钥被拒绝、触发速率限制或提供方故障），e2e 不会移除你的录制记录。这些失败无法说明应用的状况，因此无法访问模型的 `read-write` 运行不会清除正常工作的缓存条目。
+
+流程失败仍会照常移除条目：无效的模型输出（`MODEL_OUTPUT_INVALID`）、上下文溢出（`CONTEXT_OVERFLOW`）、模型拒绝回答（`MODEL_REFUSED`）、`STEP_TIMEOUT`，或同一次尝试中的任何其他失败（例如 `afterEach` 断言失败）。
+</Accordion>
+
+## 哪些内容必须匹配
+
+每个缓存条目都对应一个测试、测试目标、指令、参数集和智能体。如果发生以下任何变化，就会触发缓存未命中：
+
+- 重命名测试、它的 `describe` 块或测试目标，或移动测试文件，
+- 更改指令文本或普通参数，
+- 切换到另一个智能体，或更改其 `context` / `agentContext`，
+- 切换引擎，或更改 `projectId` 或 `app.identity`。
+
+切换模型或升级引擎**不会**使你的缓存失效。如果你想测试新模型的表现，请使用 `--no-cache`。
+
+时间戳或生成的电子邮箱等动态值会导致每次运行都未命中。用 `unique()` 包装它们，这样 e2e 就会在回放时替换为新值：
+
+```ts
+import { unique } from 'e2e';
+
+const name = `E2E ${Date.now()} Company`;
+await agent.act('create a company named {name}', { params: { name: unique(name) } });
+await expect(screen.getByRole('heading', { name })).toBeVisible();
+```
+
+对流程输入或显示的数据使用 `unique()`，对会改变流程分支的值（例如套餐名称）使用普通参数。不要在另一个参数的值中复用 `unique()` 的值，否则 e2e 会跳过录制该步骤。
+
+对于每次部署都会变化的预览 URL，请设置 [`app.identity`](/reference/config#the-app-under-test)，让录制记录在各个预览环境之间保持有效。在移动设备上，回放通过[屏幕标题](/reference/mobile#replay-cache-on-a-device)识别屏幕。
+
+## 修复测试时重新运行
+
+迭代修复失败的测试时，请将缓存保持在 `read-write` 模式（本地默认值）。此前已确认的准备阶段目标无需调用模型即可回放：
+
+1. 按行号仅运行你正在修复的测试：`npx e2e run tests/cart.e2e.ts:3`。
+2. 不要重命名测试或改写已通过的目标，因为这会[导致缓存未命中](#what-must-match)。
+3. 如果启用了重试，请传入 `--retries 0`（重试会跳过回放，实时执行每个目标）。
+4. 测试通过后，使用 `--no-cache` 运行一次，确认实时智能体在没有录制记录的情况下仍能完成目标。
+
+## 回放的工作原理
+
+1. **检查起始屏幕**，确保应用位于同一路由。
+2. **回放每个已录制的操作**，按角色、名称、测试 ID 和周围上下文匹配控件。e2e 会等待控件出现，并在匹配存在歧义时停止。对于录制在某个控件内部坐标上的点按、悬停或拖动，它会等到该坐标落入屏幕上的该控件内部；等待某一端的拖动如果在等待期间出现与另一端同名的控件，或在录制坐标必须在多个控件间抉择时离开，就会停止。当等待通过测试 ID 找到的控件时，它绝不会回退到没有该 ID 的同名控件；如果拖动的放置点存在歧义，即使屏幕上已有的源控件仍在加载（隐藏、没有边界框或位于视口外），拖动也会停止；尚未出现在屏幕上的源控件仍会继续等待。
+3. **检查结束状态**（最终路由，以及出现、消失或状态发生变化的控件）。
+4. **零模型调用完成**，或向实时智能体提供已执行操作的摘要后交由其接管。
+
+输入的文本会按原样回放；机密值填充会按名称解析当前机密值并重新执行授权检查。
+
+只要录制记录中的 UI 变化出现，回放就会立即结束，这可能早于页面下方内容加载完成。如果下一步要检查异步内容，请使用 `agent.waitFor`，而不是 `agent.assert`。
+
+<Accordion title="如何判定同一路由">
+路由包含源、路径和查询参数，忽略动态 ID、令牌、时间戳和片段。例如，`/orders/42?t=1727780000` 和 `/orders/7?t=1727780999` 会匹配为同一路由，而 `?tab=notes` 与 `?tab=billing`，或 `/products/a` 与 `/products/b` 则视为不同路由。
+
+与应用同源的页面仅按路径比较，因此录制记录可以在共享同一 `app.identity` 的预览 URL 之间通用。
+</Accordion>
+
+<Accordion title="结束检查如何验证屏幕">
+- 回放期间必须发生至少一项已录制的变化（或最后一个操作必须导航到另一条路由）。步骤开始前就已经显示在屏幕上的状态不计入。
+- 如果出现了录制期间未曾发生的意外警报，回放会停止。
+- 只要同时发生了稳定的 UI 变化，日期、时长或生成的 UUID 等易变值就会被容忍。同一屏幕上出现的带标签计数（例如 `3 records imported`）在回放时仍必须匹配。
+- 无名称的控件会按其在具名行、列表项或组内的位置进行匹配。如果测试 ID 发生变化，只要按角色和名称的匹配无歧义，e2e 就会回退到角色和名称。
+</Accordion>
+
+## 为什么步骤没有回放
+
+每个 `act` 步骤都会在[追踪记录页面](/debugging#traces)和 `result.cache` 中包含缓存详情。
+
+| 运行摘要 | `step.cache.mode` | 含义 |
+| --- | --- | --- |
+| `replayed` | `self-finalized` | 完整回放，未调用模型。 |
+| `handed off` | `agent-concluded` | 开始回放后，交由智能体接管。 |
+| `missed` | `missed` | 从头实时运行，或在 [`--strict-cache`](#fail-on-a-stale-recording) 下失败。 |
+
+当步骤未命中或交接给智能体时，追踪记录会显示原因以及在哪个操作处停止。标记为 `truncated` 的录制记录永远不会回放，因此默认报告器也会在每次运行时于该步骤所在行注明，直到步骤修改为止：
+
+```text
+   ✓ adds a note > agent.act "Add a note to the first row" 9.41s · 3 model calls · not replayed: truncated
+```
+
+| 原因 | 发生了什么 | 如何处理 |
+| --- | --- | --- |
+| `no-entry` | 没有录制记录匹配此步骤及其参数。 | 下一次通过验证的运行会录制它。 |
+| `retry` | 重试会实时执行（除非启用 `--strict-cache`）。 | 无需操作。 |
+| `invalid-entry` | 录制记录无法读取、过大或来自不兼容的 schema。 | 运行 `npx e2e cache clear`。 |
+| `truncated` | 录制记录触发了大小或操作数限制（[见下文](#limits-and-gaps)）。 | 将步骤拆分为更小的目标，或将机密值作为 `Secret` 句柄传入。 |
+| `wrong-context` | 应用起始路由与录制时不同。 | 在步骤之前打开相同的屏幕。 |
+| `target-not-found` | 已录制的控件在 15 秒内未出现。对于在录制坐标上进行的点按、悬停或拖动，这也包括始终处于隐藏状态或位于视口之外的控件。 | 如果 UI 已变化，下一次通过的运行会更新缓存。为无名称的控件添加标签，或将其放入具名容器中。 |
+| `target-ambiguous` | 在录制预期只有一个控件的位置匹配到了多个控件（或匹配控件的数量发生了变化）。 | 为重复控件赋予不同名称，或使用唯一的测试数据。 |
+| `gap` | 某个操作无法安全回放（[见下文](#limits-and-gaps)）。 | 让智能体实时处理，或通过 `params` 传入稳定值。 |
+| `action-failed` | 应用拒绝了回放的操作。 | 检查应用。 |
+| `action-uncertain` | 回放的操作失败，且可能已经生效；智能体会在继续操作前先检查屏幕。 | 检查应用。 |
+| `viewport-changed` | 坐标点按/悬停/拖动是在不同的视口尺寸下录制的。 | 保持视口尺寸一致。 |
+| `end-mismatch` | 所有操作均已执行，但预期的 UI 变化不匹配。 | 检查是否有残留数据、不稳定的横幅或真实回归问题。 |
+
+要在调试失败时排除缓存的影响，请使用 `--no-cache` 运行一次：
+
+<CodeGroup>
+```bash npm
+npx e2e run --no-cache
+```
+
+```bash pnpm
+pnpm exec e2e run --no-cache
+```
+
+```bash bun
+bunx e2e run --no-cache
+```
+</CodeGroup>
+
+### 限制和缺口
+
+如果步骤执行了超过 50 个操作、输入了超过 4,096 个字符的字符串（或直接输入了已注册的机密值），或与没有可用描述的控件交互，录制记录就会标记为 `truncated`。
+
+某些操作无法安全回放，会标记为 `gap`，转由实时智能体处理：
+
+- 调用会修改状态的[项目工具](/tools)，
+- 输入智能体从屏幕上读取的值（例如新生成的一次性验证码或令牌）、根据当前日期推算的值，或从截图中读取的值，
+- 输入[工具](/tools)在该步骤中返回或失败时带出的值。当某步骤的工具返回超过 1,024 个不同的值、单个超过 16,384 个字符的字符串，或无法序列化为 JSON 的结果后，指令和 `params` 中未明确写出的所有输入值都会成为缺口。
+
+通过指令或 `params` 传入的值会正常回放。智能体自行组合的值也可以回放，除非该步骤的工具结果过大而无法完整保留。在一次性验证码字段中，或在显示过此类字段的步骤里的已聚焦字段中，只有在指令或 `params` 中明确写出的 2 个及以上字符的完整值才会回放；跨多个单独数字框输入的验证码从第一个字符起就是缺口。
+
+## 录制记录包含什么
+
+每个条目都是 `.e2e/cache/` 下的一个 JSON 文件，包含已录制的操作、目标描述、输入的文本、简短摘要以及预期的结束状态检查。录制记录绝不会保存提示词、对话记录、截图、DOM 树或机密值（机密值填充仅保存机密值的名称）。
+
+<Warning>
+非机密输入值会按原样保存。提交或共享缓存前，请先审查缓存差异。参阅[缓存信任](/reference/security#cache-trust)。
+</Warning>
+
+## 模式
+
+| 模式 | 回放 | 录制 | 默认场景 |
+| --- | --- | --- | --- |
+| `'read-write'` | 是 | 是 | 本地 |
+| `'read-only'` | 是 | 否 | CI 中未设置 `cache` 时 |
+| `'off'` | 否 | 否 | 单次运行传入 `--no-cache` |
+
+```ts title="e2e.config.ts fragment"
+cache: 'off',
+// or
+cache: { mode: 'read-write', dir: '.e2e/cache' },
+```
+
+`--no-cache` 会为单次运行覆盖配置。在 `read-only` 模式下，过期条目会保持原样，直到某次 `read-write` 运行将其替换。自定义 `cache.store` 会替代文件存储，且在 CI 中不会默认切换为 `read-only`。交互式的 `e2e explore` 和 `e2e mcp` 会话不使用缓存（MCP 通过 [`open_session {test}`](/reference/mcp#running-a-test) 运行测试时除外）。
+
+## 在多个检出目录之间共享缓存
+
+使用 `E2E_CACHE_DIR` 或 `--cache-dir` 将多个检出目录或 worktree 指向同一个共享文件夹。为每个检出目录设置相同的 `projectId`（或 `package.json` 的 `name`），以便条目在不同路径间匹配。
+
+- 写入是原子的，因此并行运行可以共享该目录。检出目录共享条目，因此任意检出目录中失败的运行都会移除共享条目，而应用标识相同的不同分支会互相覆盖。
+- 设置覆盖目录时，不会读取提交到 `cache.dir` 中的缓存。
+- 每个项目保留一个独立目录，以免 `--strict-cache` 混淆来自其他仓库的条目。
+
+```bash
+E2E_CACHE_DIR=~/.cache/my-app/e2e npx e2e run
+```
+
+## 提交回放缓存
+
+<span id="commit-your-traces" />
+
+`e2e init` 会将 `.e2e/cache/` 添加到 `.gitignore`。要在团队和 CI 之间共享录制记录，请删除该行并提交 `.e2e/cache/`。CI 默认使用 `read-only`，因此它会回放已提交的条目而不修改它们。
+
+本地运行会保持你的 git diff 干净：只有在步骤首次录制、UI 变化后完成自修复、条目被移除，或 `e2e` 升级改变了缓存键格式时，e2e 才会重写缓存文件。
+
+## 录制记录过期时使测试失败
+
+默认情况下，如果已提交的录制记录不再匹配应用，或某个步骤没有录制记录，实时智能体会接管执行，CI 每次运行都会支付模型调用费用，直到有人更新缓存。传入 `--strict-cache`（或设置 `cache: { strict: true }`）后，`agent.act` 绝不会调用模型，而是要么回放录制记录，要么直接失败：
+
+<CodeGroup>
+```bash npm
+CI=1 npx e2e run --strict-cache
+```
+
+```bash pnpm
+CI=1 pnpm exec e2e run --strict-cache
+```
+
+```bash bun
+CI=1 bunx e2e run --strict-cache
+```
+</CodeGroup>
+
+| 步骤的录制记录 | 结果 |
+| --- | --- |
+| 完整回放 | 通过，不调用模型。 |
+| 不再匹配应用，或其缓存键已改变 | 以 `REPLAY_STALE` 失败。 |
+| 不存在，或存储无法读取 | 以 `REPLAY_MISSING` 失败。 |
+| 包含 `gap` 或为 `truncated`（[限制和缺口](#limits-and-gaps)） | 以 `REPLAY_MISSING` 失败。 |
+
+这两种失败都会直接以退出码 2 退出且不重试，严格模式也绝不会写入或删除缓存文件。只有内置的文件存储能够区分缓存键变更：使用自定义 `cache.store` 时，该步骤会按缺失失败。关闭缓存时传入 `--strict-cache` 会报配置错误。
+
+要录制缺失的步骤或刷新过期的步骤：
+
+1. 在本地以 `read-write` 模式不带 `--strict-cache` 运行测试（如果配置中设置了 `cache.strict`，请先将其关闭）。
+2. 提交新增或更新后的缓存文件。
+
+无论重新录制多少次，带有 `gap` 或 `truncated` 录制记录的步骤都无法在严格模式下运行。请通过 `params` 传入其输入的值、将其拆分为更小的目标，或改用 `screen` 调用来驱动该部分。
+
+<Note>
+`agent.assert`、`agent.waitFor` 和 `agent.extract` 永远不会被录制，因此它们在严格模式下也会调用各自的模型。仅使用 `agent.act` 和 `expect` 的运行在 CI 中不需要模型密钥。
+</Note>
+
+## 查看缓存
+
+<CodeGroup>
+```bash npm
+npx e2e cache ls      # one row per entry: test, target, instruction digest, age, actions
+npx e2e cache stats   # entry count and size
+npx e2e cache clear   # delete every entry
+```
+
+```bash pnpm
+pnpm exec e2e cache ls      # one row per entry: test, target, instruction digest, age, actions
+pnpm exec e2e cache stats   # entry count and size
+pnpm exec e2e cache clear   # delete every entry
+```
+
+```bash bun
+bunx e2e cache ls      # one row per entry: test, target, instruction digest, age, actions
+bunx e2e cache stats   # entry count and size
+bunx e2e cache clear   # delete every entry
+```
+</CodeGroup>
+
+<Note>
+AI 用量中的 `cached` 百分比指的是提供方的提示词缓存。它会降低单次模型调用的成本。回放缓存则会直接跳过调用。
+</Note>
+
+## 下一步
+
+<CardGroup cols={2}>
+  <Card title="配置参考" icon="sliders" href="/reference/config#cache">
+    `mode`、`store`、`dir`。
+  </Card>
+  <Card title="CLI 参考" icon="terminal" href="/reference/cli#e2e-cache">
+    `e2e cache ls`、`stats`、`clear`。
+  </Card>
+</CardGroup>
