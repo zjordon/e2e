@@ -28,10 +28,10 @@ import { expect } from 'e2e';
 test('greets the name you type', async ({ app, screen }) => {
   await app.open('/');
 
-  await screen.getByLabel('Name').fill('Ada');
-  await screen.getByRole('button', 'Greet').click();
+  await screen.getByLabel('name').fill('Ada');
+  await screen.getByRole('button', 'greet').click();
 
-  await expect(screen.getByRole('status')).toHaveText('Hello, Ada!');
+  await expect(screen.getByRole('status')).toHaveText('hello, Ada!');
 });
 ```
 
@@ -45,7 +45,7 @@ test('the agent gets a greeting', { skip }, async ({ app, agent, screen }) => {
   await agent.act('get the app to greet {name}', { params: { name: 'Grace' } });
 
   // Pair each agent step with a check that does not depend on the model.
-  await expect(screen.getByRole('status')).toHaveText('Hello, Grace!');
+  await expect(screen.getByRole('status')).toHaveText('hello, Grace!');
   await agent.assert('the app greets Grace by name');
 });
 ```
@@ -75,7 +75,7 @@ export default {
 
 三件事值得注意。确定性测试完全不需要模型和 key，拿起来就能跑。agent 测试没有 key 会跳过而不是报错，因为示例文件里写了 `skip` 条件。`app.command` 让 runner 负责启动被测应用，测试文件里不用管服务起没起。
 
-定位控件的方式也值得看一眼：`getByLabel('Name')`、`getByRole('button', 'Greet')`。没有 CSS 选择器，没有 `data-testid`（支持，但不是首选）。e2e 的定位语言是语义，角色加可访问名。第 6 节会说这套语义从哪来。
+定位控件的方式也值得看一眼：`getByLabel('name')`、`getByRole('button', 'greet')`。没有 CSS 选择器，没有 `data-testid`（支持，但不是首选）。e2e 的定位语言是语义，角色加可访问名。第 6 节会说这套语义从哪来。
 
 ## 3. 两半结构：操作用自然语言，对错用断言
 
@@ -92,7 +92,7 @@ const data = await agent.extract('every todo title', {     // 结构化输出
 expect(data.titles).toContain('Buy milk');
 ```
 
-`assert` 证据不足也是失败，错误码 `ASSERTION_INCONCLUSIVE`，所以要先走到对的屏幕再问可见的问题。`extract` 用 schema 校验模型读到的东西，屏幕上没有的数据返回缺失说明而不是空字符串。判断只看当前屏幕和问题本身，不看之前步骤的记录，两次判断之间没有对话残留。
+`assert` 证据不足也是失败，错误码 `ASSERTION_INCONCLUSIVE`，所以要先走到对的屏幕再问可见的问题。`extract` 用 schema 校验模型读到的东西，屏幕上没有的数据同样报 `ASSERTION_INCONCLUSIVE`，不会变成空字符串或 0。判断能看到问题本身、它的参数、agent 的上下文、测试标题和当前屏幕，看不到之前步骤的记录，两次判断之间没有对话残留。
 
 写 goal 有三条规矩。一个 `act` 一个目标，路径归模型，顺序归测试。用屏幕上的词说事，写"open the Billing tab"而不是"upgrade"，模型看到的是页面语义树，Billing 这个词在树上。值放进 `params` 而不是展开进句子里，`act('rename to {name}', { params })`，这样录制才跨次有效。
 
@@ -118,7 +118,7 @@ expect(data.titles).toContain('Buy milk');
 - 一次失败的运行会把它牵连的条目逐出缓存，坏录制不会留下来反复坑你。
 - 默认读写模式；CI 里默认只读；`--no-cache` 全关。
 
-`e2e init` 生成的 `.gitignore` 会忽略 `.e2e/cache/`。删掉那一行，把录制提交进仓库，团队和 CI 就共享零成本回归；CI 再加 `--strict-cache`，失配的录制明确报 `REPLAY_STALE`，而不是每个 run 悄悄花一遍模型钱。这个仓库自己就是这么用的：web 和 mobile 两个 benchmark 把 agent 套件的录制全部提交，CI 按确定性的速度和成本守门，只有没录制过的步骤才调模型。
+`e2e init` 生成的 `.gitignore` 会忽略 `.e2e/cache/`。删掉那一行，把录制提交进仓库，团队和 CI 就共享零成本回归；CI 再加 `--strict-cache`，`agent.act` 就一次模型也不调：录制和应用对不上的报 `REPLAY_STALE`，没有录制的报 `REPLAY_MISSING`，新场景必须带着录制一起提交（`REPLAY_MISSING` 自 e2e 0.27.0 起提供，更早的版本对没有录制的步骤照常调模型）。不开这个开关的宽松模式相反，没有录制的步骤交给模型现场执行。这个仓库自己就是这么用的：web 和 mobile 两个 benchmark 把 agent 套件的录制全部提交，web benchmark 的 agent 任务在 CI 里开着 `--strict-cache`，按确定性的速度和成本守门。
 
 ## 6. 常见质疑：让 code agent 直接生成 Playwright 不行吗
 
