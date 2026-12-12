@@ -1,8 +1,8 @@
-# e2e 的 MCP 服务：机制，以及它和 skill 的分工
+# e2e 的 MCP 服务：机制，以及它和 skill、CLI 的分工
 
-写给想让编码 agent（Claude Code、Cursor 这类）用 e2e 操作真实应用的人。内容取自 fork 的源码（`packages/e2e/src/mcp/`、`packages/e2e/src/agent/interactive-step.ts`、`packages/e2e/src/session-tools/`）、官方文档 `docs/reference/mcp.mdx` 和 `docs/coding-agents.mdx`，以及 skill 里的 `skills/e2e/references/mcp.md`。源码读的是 fork 的主分支（0.27.0 前后），项目里装的 0.26.1 核对过是同一套机制。例子来自抖音"暂存草稿"那个项目，背景见 [douyin-draft-e2e-plan.md](douyin-draft-e2e-plan.md)。
+写给想让编码 agent（Claude Code、Cursor 这类）用 e2e 操作真实应用的人。内容取自 fork 的源码（`packages/e2e/src/mcp/`、`packages/e2e/src/agent/interactive-step.ts`、`packages/e2e/src/session-tools/`、`packages/e2e/src/cli/`）、官方文档 `docs/reference/mcp.mdx` 和 `docs/coding-agents.mdx`，以及 skill 里的 `skills/e2e/references/mcp.md`。源码读的是 fork 的主分支（0.27.0 前后），项目里装的 0.26.1 核对过是同一套机制。例子来自抖音"暂存草稿"那个项目，背景见 [douyin-draft-e2e-plan.md](douyin-draft-e2e-plan.md)。
 
-两个问题各一节。第 1 节讲这台服务的机制，以及它是不是专门为"先探索、后写代码"准备的。第 2 节讲项目里已经有 skill 了，为什么还需要它。
+三个问题各一节。第 1 节讲这台服务的机制，以及它是不是专门为"先探索、后写代码"准备的。第 2 节讲项目里已经有 skill 了，为什么还需要它。第 3 节讲它和 CLI 怎么分工，为什么不做成一条条 CLI 命令。
 
 ## 1. 机制
 
@@ -85,7 +85,45 @@ attempt → 引擎 → 浏览器
 - 想直接跳到失败的那一屏。
 - 不写测试，只想操作应用，比如复现 bug、录视频。
 
-## 3. 源码索引
+## 3. 和 CLI 怎么分工，为什么不做成一条条 CLI 命令
+
+它已经在 CLI 里了。`e2e mcp` 就是 CLI 的一个子命令，和 `e2e run`、`e2e list` 写在同一张命令表里（`packages/e2e/src/cli/index.ts:635`），同一个包，同一个可执行文件。
+
+所以真正的问题是：为什么不做成 `e2e observe`、`e2e tap n42` 这样执行完就退出的命令。因为这两类东西的形态不同。CLI 命令执行完就退出，结果留在磁盘上；MCP 服务是一个一直开着的进程，手里握着一个活着的页面。
+
+### 分工
+
+| 事情 | 谁做 |
+|---|---|
+| 跑测试套件，出报告和退出码，给 CI 用 | `e2e run` |
+| 建项目、列测试、管缓存、体检、登录 | `init`、`list`、`cache`、`doctor`、`login` |
+| 给一个目标，让模型自己探索应用 | `e2e explore` |
+| 让编码 agent 在真实页面上一步一步操作 | `e2e mcp` |
+| 调试时单步控制一个运行 | 两者都能，见下文 |
+
+前两行是"一次做完就退出"的事，用不着保持页面。后三行都要操作活的应用，区别在大脑是谁：
+
+- **`e2e run` 里的 `agent.act`**：模型在运行器里面，动作会被录制和回放。
+- **`e2e explore`**：也是模型在运行器里面，但不写测试文件，只给目标。它用的是和 `agent.act` 相同的模型、工具和规则（`docs/explore.mdx`）。
+- **`e2e mcp`**：大脑是外面的编码 agent，不需要模型。
+
+### 为什么不做成一条条 CLI 命令
+
+这三条是从代码结构里读出来的，作者没有在文档里逐条解释。
+
+**会话必须有一个一直开着的进程来保存它。** 一个会话里，页面是开着的，节点编号只对最新一次观察有效，动作排着队，草稿测试行一条条攒着，这些都在内存里。一条命令一个进程的话，每点一下都要重新启动浏览器、重新打开页面、重新观察一遍，`#n42` 这样的编号没法跨命令使用。
+
+**编码 agent 说的是 MCP，不是 shell。** 走 MCP，agent 拿到的是带参数定义的工具列表、结构化的返回结果和截图，还能取消一次调用。走 CLI，agent 只能执行 shell 命令再解析文字输出，在很多客户端里每一条都要过一次权限确认。
+
+**工具列表取决于会话。** web 和手机的动作不一样，项目还能加自己的工具。agent 要等 `open_session` 之后，才拿到这次会话的工具目录。
+
+### 两者交接的地方
+
+需要跨进程的地方，框架用的正是 CLI 的做法。`e2e run --step` 把测试放在后台进程里跑，之后用 `e2e run --step next` 这样的命令去驱动它，命令和进程之间走一个套接字（`packages/e2e/src/cli/step-control.ts:1`）。MCP 的 `open_session {attach}` 连的是同一个套接字。
+
+反过来，MCP 不负责跑测试。skill 规定测试用 `npx e2e run` 跑，MCP 只在需要停到某一屏去看的时候才出手。
+
+## 4. 源码索引
 
 | 文件 | 管什么 |
 |---|---|
@@ -98,5 +136,7 @@ attempt → 引擎 → 浏览器
 | `packages/e2e/src/session-tools/tools.ts` | 从模型的 AI SDK 工具到 MCP 的 `call` 之间的桥 |
 | `packages/e2e/src/session-tools/run-code.ts` | `run_code`：在会话里跑测试代码 |
 | `packages/e2e/src/session-tools/code-recorder.ts` | 把 `run_code` 里跑过的每个调用记成测试行 |
+| `packages/e2e/src/cli/index.ts` | CLI 的入口，`mcp` 是其中一个子命令 |
+| `packages/e2e/src/cli/step-control.ts` | `e2e run --step`：测试在后台进程里跑，命令通过套接字驱动它，MCP 附着时连的也是它 |
 
 文档方面，完整的行为在 `docs/reference/mcp.mdx`，给 agent 的工作流在 `skills/e2e/references/mcp.md`，"没有它和有它"的对比在 `docs/coding-agents.mdx` 的 "Let the agent use the app" 一节。
