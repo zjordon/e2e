@@ -1,6 +1,6 @@
 /**
  * RGBA images in memory: PNG decoding and encoding and comparing two images
- * and resampling (on `@swc/anyformat-image`), cropping, and painting boxes.
+ * and resampling (on `@swc/anyfiles-image`), cropping, and painting boxes.
  *
  * The codec calls are asynchronous: they run on libuv's thread pool, so a
  * full-page screenshot (hundreds of milliseconds to encode) never stalls the
@@ -9,7 +9,7 @@
  */
 
 import { createRequire } from 'node:module';
-import type * as AnyformatImage from '@swc/anyformat-image';
+import type * as AnyfilesImage from '@swc/anyfiles-image';
 import { InfrastructureError } from './errors.ts';
 
 const ownRequire = createRequire(import.meta.url);
@@ -29,11 +29,11 @@ export interface ImageBox {
   readonly height: number;
 }
 
-/** `@swc/anyformat-image`, loaded on the first PNG decoded, encoded, resized, or compared. */
-let addon: typeof AnyformatImage | undefined;
+/** `@swc/anyfiles-image`, loaded on the first PNG decoded, encoded, resized, or compared. */
+let addon: typeof AnyfilesImage | undefined;
 
 /**
- * `@swc/anyformat-image`, loaded when the first PNG is decoded, encoded,
+ * `@swc/anyfiles-image`, loaded when the first PNG is decoded, encoded,
  * resized, or compared rather than when e2e loads, so a command or a test
  * that touches no screenshot (`--version`, `--help`, `doctor`) still runs
  * without its native binding. npm leaves that binding out with
@@ -41,20 +41,30 @@ let addon: typeof AnyformatImage | undefined;
  * (npm/cli#4828); the package publishes no binding for Linux on ppc64,
  * s390x, or riscv64. The error names the binding and the way back.
  */
-function codec(): typeof AnyformatImage {
+function codec(): typeof AnyfilesImage {
   if (addon !== undefined) return addon;
   try {
-    addon = ownRequire('@swc/anyformat-image') as typeof AnyformatImage;
+    addon = ownRequire('@swc/anyfiles-image') as typeof AnyfilesImage;
   } catch (cause) {
     const message = cause instanceof Error ? cause.message : String(cause);
     const platform = `${process.platform}-${process.arch}`;
     // napi-rs's loader says so when no platform package is installed.
     const fix = message.includes('Cannot find native binding')
-      ? `its native binding for ${platform} (@swc/anyformat-image-${platform}*) is not installed. npm skips it with --omit=optional, or when package-lock.json was written on another platform (npm/cli#4828): install again without --omit=optional, or delete package-lock.json and node_modules and run npm install. The package has no binding for Linux on ppc64, s390x, or riscv64`
+      ? `its native binding for ${platform} (@swc/anyfiles-image-${platform}*) is not installed. npm skips it with --omit=optional, or when package-lock.json was written on another platform (npm/cli#4828): install again without --omit=optional, or delete package-lock.json and node_modules and run npm install. The package has no binding for Linux on ppc64, s390x, or riscv64`
       : `it could not be loaded (${message.split('\n', 1)[0]})`;
-    throw new InfrastructureError('IMAGE_CODEC_UNAVAILABLE', `e2e reads and writes screenshots with @swc/anyformat-image, and ${fix}`, { cause });
+    throw new InfrastructureError('IMAGE_CODEC_UNAVAILABLE', `e2e reads and writes screenshots with @swc/anyfiles-image, and ${fix}`, { cause });
   }
   return addon;
+}
+
+/** Loads the native image codec eagerly, throwing `IMAGE_CODEC_UNAVAILABLE` when its binding is missing. */
+export function requireImageCodec(): void {
+  codec();
+}
+
+/** True when two byte buffers hold the exact same bytes. */
+export function equalBytes(a: Uint8Array, b: Uint8Array): boolean {
+  return a.byteLength === b.byteLength && Buffer.compare(a, b) === 0;
 }
 
 /** How every PNG is read: PNG only, the stored pixels, an EXIF orientation ignored (see `decodePng`). */
@@ -101,12 +111,24 @@ export interface ImageSize {
  * call on the thread pool, so the event loop copies only the PNG bytes, not
  * the pixels.
  */
-export async function decodePngResized(bytes: Uint8Array, size: (stored: ImageSize) => ImageSize): Promise<RgbaImage> {
-  const stored = codec().readImageInfoSync(bytes, { formats: ['png'] });
+export async function decodePngResized(bytes: Uint8Array, size: (stored: ImageSize) => ImageSize, knownSize?: ImageSize): Promise<RgbaImage> {
+  const loaded = codec();
+  const stored = knownSize ?? await loaded.readImageInfo(bytes, { formats: ['png'] });
   const { width, height } = size(stored);
   if (width === stored.width && height === stored.height) return await decodePng(bytes);
-  const resized = await codec().resize(bytes, { width, height, filter: 'box', decode: PNG_INPUT });
+  const resized = await loaded.resize(bytes, { width, height, filter: 'box', decode: PNG_INPUT });
   return { width: resized.width, height: resized.height, data: plain(resized.data) };
+}
+
+/** Decodes and crops PNG bytes to `box` in one thread-pool call, returning 8-bit RGBA without transferring the full image to JS. */
+export async function cropPngToRgba(bytes: Uint8Array, box: ImageBox): Promise<RgbaImage> {
+  const cropped = await codec().crop(bytes, box, { decode: PNG_INPUT });
+  return { width: cropped.width, height: cropped.height, data: plain(cropped.data) };
+}
+
+/** Decodes, crops to `box`, and re-encodes PNG bytes in one thread-pool call without transferring raw pixels to JS. */
+export async function cropPng(bytes: Uint8Array, box: ImageBox): Promise<Uint8Array> {
+  return plain(await codec().crop(bytes, box, { decode: PNG_INPUT, output: { format: 'png', filter: 'adaptive' } }));
 }
 
 /**
@@ -146,22 +168,17 @@ export function cropImage(image: RgbaImage, box: ImageBox): RgbaImage {
   return { width: box.width, height: box.height, data };
 }
 
-/**
- * A copy of the image with each box, clipped to it, painted opaque in `color`.
- * The copy is a new array rather than a `slice`, since a `Buffer`'s `slice`
- * shares the image's memory.
- */
-export function fillBoxes(image: RgbaImage, boxes: readonly ImageBox[], color: readonly [number, number, number]): RgbaImage {
-  const data = new Uint8Array(image.data);
+/** Paints each box, clipped to `image`, opaque in `color` in place. Call only on an image this caller owns. */
+export function paintBoxes(image: RgbaImage, boxes: readonly ImageBox[], color: readonly [number, number, number]): RgbaImage {
   for (const box of boxes) {
     const clipped = clipBox(image, box);
     if (clipped === undefined) continue;
     // Copying one painted row down the box is about 20 times faster than setting each pixel.
     const row = new Uint8Array(clipped.width * 4).fill(255);
     for (let at = 0; at < row.length; at += 4) row.set(color, at);
-    for (let y = clipped.y; y < clipped.y + clipped.height; y += 1) data.set(row, (y * image.width + clipped.x) * 4);
+    for (let y = clipped.y; y < clipped.y + clipped.height; y += 1) image.data.set(row, (y * image.width + clipped.x) * 4);
   }
-  return { width: image.width, height: image.height, data };
+  return image;
 }
 
 /** How far two images may differ and still match. */
@@ -183,7 +200,7 @@ export type ImageComparison =
  * and at most the tolerated number of pixels differ: `maxDiffPixels`, a
  * `maxDiffPixelRatio` share of the image, the smaller of the two when both are
  * set, and none when neither is. It only counts: a caller polling for a match
- * compares many times and draws the difference once, with `diffImage`.
+ * compares many times and draws the difference once, with `diffPng`.
  */
 export async function compareImages(expected: RgbaImage, actual: RgbaImage, tolerance: ImageTolerance): Promise<ImageComparison> {
   if (expected.width !== actual.width || expected.height !== actual.height) {
@@ -206,11 +223,15 @@ export async function compareImages(expected: RgbaImage, actual: RgbaImage, tole
 }
 
 /**
- * The picture of how two images of one size differ, for a failure to attach:
- * `expected` faded, with every pixel `compareImages` counts at `threshold`
- * painted over it.
+ * The picture of how two images of one size differ, encoded directly as PNG
+ * on the thread pool: `expected` faded, with every pixel `compareImages`
+ * counts at `threshold` painted over it.
  */
-export async function diffImage(expected: RgbaImage, actual: RgbaImage, threshold: number): Promise<RgbaImage> {
-  const { width, height, data } = (await codec().compareImages(expected, actual, { algorithm: 'pixelmatch8', threshold, diff: 'raw' })).diffImage;
-  return { width, height, data: plain(data) };
+export async function diffPng(expected: RgbaImage, actual: RgbaImage, threshold: number): Promise<Uint8Array> {
+  const result = await codec().compareImages(expected, actual, {
+    algorithm: 'pixelmatch8',
+    threshold,
+    diff: { format: 'png', filter: 'adaptive' },
+  });
+  return plain(result.diffEncoded);
 }

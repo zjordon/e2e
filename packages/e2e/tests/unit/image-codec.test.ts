@@ -1,16 +1,16 @@
-/** `@swc/anyformat-image` loads when the first PNG is decoded, encoded, resized, or compared, and a binding that is missing fails that call, and only that, as IMAGE_CODEC_UNAVAILABLE. */
+/** `@swc/anyfiles-image` loads when the first PNG is decoded, encoded, resized, or compared, and a binding that is missing fails that call, and only that, as IMAGE_CODEC_UNAVAILABLE. */
 
 import { registerHooks } from 'node:module';
 import { afterAll, describe, expect, it } from 'vitest';
 import { downscalePixels } from '@e2e-dev/core/lib/agent/pixels';
 import { InfrastructureError } from '@e2e-dev/core/lib/internal/errors';
-import { clipBox, compareImages, cropImage, decodePng, decodePngResized, diffImage, encodePng, resizePng, type RgbaImage } from '@e2e-dev/core/lib/internal/image';
+import { clipBox, compareImages, cropImage, cropPng, cropPngToRgba, decodePng, decodePngResized, diffPng, encodePng, requireImageCodec, resizePng, type RgbaImage } from '@e2e-dev/core/lib/internal/image';
 
 // What the loader reports when npm left the binding out. This file imports nothing that loads the addon, so no earlier test in the process has.
 let loaderFailure = new Error('Cannot find native binding. npm has a bug related to optional dependencies');
 const hooks = registerHooks({
   resolve(specifier, context, nextResolve) {
-    if (specifier === '@swc/anyformat-image') throw loaderFailure;
+    if (specifier === '@swc/anyfiles-image') throw loaderFailure;
     return nextResolve(specifier, context);
   },
 });
@@ -34,18 +34,21 @@ function gray(width: number, height: number, level: number): RgbaImage {
   return { width, height, data };
 }
 
-const BINDING = `@swc/anyformat-image-${process.platform}-${process.arch}`;
+const BINDING = `@swc/anyfiles-image-${process.platform}-${process.arch}`;
 const exact = { threshold: 0, maxDiffPixels: undefined, maxDiffPixelRatio: undefined };
 
-describe('without the @swc/anyformat-image binding', () => {
+describe('without the @swc/anyfiles-image binding', () => {
   it('fails a decode, an encode, a resize, and a comparison as IMAGE_CODEC_UNAVAILABLE, naming the binding and the way back', async () => {
     const reads = [
       () => decodePng(new Uint8Array(8)),
       () => encodePng(gray(1, 1, 0)),
       () => decodePngResized(new Uint8Array(8), () => ({ width: 1, height: 1 })),
+      () => cropPng(new Uint8Array(8), { x: 0, y: 0, width: 1, height: 1 }),
+      () => cropPngToRgba(new Uint8Array(8), { x: 0, y: 0, width: 1, height: 1 }),
       () => resizePng(new Uint8Array(8), { width: 1, height: 1 }),
       () => compareImages(gray(2, 2, 90), gray(2, 2, 200), exact),
-      () => diffImage(gray(2, 2, 90), gray(2, 2, 200), 0),
+      () => diffPng(gray(2, 2, 90), gray(2, 2, 200), 0),
+      async () => requireImageCodec(),
     ];
     for (const read of reads) {
       const error = await failure(read);

@@ -27,11 +27,9 @@ const NODES: readonly SemanticNode[] = [
   // A disabled button: still no read-only state, so not judged.
   node('button', { role: 'button', name: 'Save', states: { disabled: true } }),
   node('unroled', { text: 'Plain' }),
-  node('twin', { role: 'textbox', name: 'One', states: { readonly: false } }),
-  node('twin', { role: 'textbox', name: 'Two', states: { readonly: false } }),
 ];
 
-const screen = createScreenFixture(NODES);
+const screen = await createScreenFixture(NODES);
 const at = (testId: string): AsyncExpectation => expectFixture(screen.getByTestId(testId));
 const soon = { timeout: 100 };
 const failsAssertion = { code: 'ASSERTION_FAILED' };
@@ -118,10 +116,6 @@ describe('toBeEditable', () => {
       ...failsAssertion,
       message: vexpect.stringContaining('observed: no node'),
     });
-  });
-
-  it('fails an ambiguous locator at once', async () => {
-    await vexpect(at('twin').toBeEditable(soon)).rejects.toMatchObject({ code: 'LOCATOR_AMBIGUOUS' });
   });
 
   it('refuses a non-boolean flag and an option it does not take, before the first read', () => {

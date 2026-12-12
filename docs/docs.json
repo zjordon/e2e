@@ -135,50 +135,43 @@
             ]
           },
           {
-            "group": "Integrations",
+            "group": "Browsers and devices",
             "icon": "cloud",
             "pages": [
-              "integrations/index",
-              {
-                "group": "Browsers",
-                "pages": [
-                  "integrations/kernel",
-                  "integrations/browser-run",
-                  "integrations/notte",
-                  "integrations/lightpanda",
-                  "integrations/moli",
-                  "integrations/smol"
-                ]
-              },
-              {
-                "group": "Devices",
-                "pages": [
-                  "integrations/eas",
-                  "integrations/limrun",
-                  "integrations/browserstack"
-                ]
-              },
-              {
-                "group": "Browsers and devices",
-                "pages": [
-                  "integrations/testmu",
-                  "integrations/e2b",
-                  "integrations/revyl"
-                ]
-              },
-              {
-                "group": "Email",
-                "pages": [
-                  "integrations/agentmail",
-                  "integrations/resend"
-                ]
-              },
-              {
-                "group": "API emulators",
-                "pages": [
-                  "integrations/emulate"
-                ]
-              }
+              "integrations/kernel",
+              "integrations/browser-run",
+              "integrations/notte",
+              "integrations/lightpanda",
+              "integrations/moli",
+              "integrations/smol",
+              "integrations/eas",
+              "integrations/limrun",
+              "integrations/browserstack",
+              "integrations/testmu",
+              "integrations/e2b",
+              "integrations/revyl"
+            ]
+          },
+          {
+            "group": "Email",
+            "icon": "plug",
+            "pages": [
+              "integrations/agentmail",
+              "integrations/resend"
+            ]
+          },
+          {
+            "group": "Digital twins",
+            "icon": "server",
+            "pages": [
+              "integrations/emulate"
+            ]
+          },
+          {
+            "group": "Integrations",
+            "hidden": true,
+            "pages": [
+              "integrations/index"
             ]
           },
           {
@@ -203,6 +196,7 @@
               "migrate/appium",
               "migrate/detox",
               "migrate/maestro",
+              "migrate/xcuitest",
               "migrate/testerarmy"
             ]
           },
@@ -226,6 +220,7 @@
               "reference/test",
               "reference/expect",
               "reference/screen",
+              "reference/context",
               "reference/app",
               "reference/request",
               "reference/agent"
@@ -263,8 +258,7 @@
               "engines",
               "bidi",
               "writing-an-engine",
-              "reference/engine",
-              "reference/engine-protocol"
+              "reference/engine"
             ]
           }
         ]
@@ -389,7 +383,11 @@
     },
     {
       "source": "/engine-servers",
-      "destination": "/reference/engine-protocol#engine-servers"
+      "destination": "/engines"
+    },
+    {
+      "source": "/reference/engine-protocol",
+      "destination": "/reference/engine"
     },
     {
       "source": "/agentic-vs-deterministic",
