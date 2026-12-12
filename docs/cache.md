@@ -2,7 +2,7 @@
 
 写给想弄清 e2e 的缓存到底存了什么、凭什么不看页面就能把动作重放一遍的人。机制部分取自 `packages/core/src/cache/` 和 `packages/core/src/agent/` 的源码。实测部分来自 2026-12-08 到 12-10 的抖音"暂存草稿"任务：项目里装的是 e2e 0.26.1，模型是 `glm-5.4`，页面是抖音创作者中心真实的视频发布页，打开缓存之后排练了 7 次（不保存草稿），真实运行了 2 次。
 
-官方文档在 [cache.mdx](cache.mdx)，本文不重复它，讲的是它背后的规则，以及这些规则落到一个真实页面上时发生了什么。任务的背景和测试代码见 [douyin-draft-e2e-plan.md](douyin-draft-e2e-plan.md)。那个测试里有三步 `agent.act`：填标题和简介、选合集、选自主声明，每一步后面跟着几条不依赖模型的断言。第 4 节末尾是 `unique()` 的实验，问的是换了参数的值这一步还能不能回放。第 9 节另有一次在本地页面上做的小实验，量的是回放之后交接给模型时，模型会不会把动作重做一遍。
+官方文档在 [cache.mdx](cache.mdx)，本文不重复它，讲的是它背后的规则，以及这些规则落到一个真实页面上时发生了什么。任务的背景和测试代码见 [douyin-draft-e2e-plan.md](douyin-draft-e2e-plan.md)。那个测试里有三步 `agent.act`：填标题和简介、选合集、选自主声明，每一步后面跟着几条不依赖模型的断言。第 4 节末尾是 `unique()` 的实验，问的是换了参数的值这一步还能不能回放。第 9 节另有一次在本地页面上做的小实验，量的是回放之后交接给模型时，模型会不会把动作重做一遍。第 15 节是 2026-12-12 合并上游之后，主分支和 0.26.1 的差别。
 
 ## 1. 它缓存的是什么
 
@@ -107,7 +107,7 @@ key 是这些字段的摘要，任何一项不同就是另一步：
 |---|---|---|
 | `project` | `projectId`，没设就是 `package.json` 的 `name` | 全部失效 |
 | `testId` | 测试文件路径加测试名（含 `describe` 的名字） | 改名、挪文件、改 `describe` 都失效 |
-| `targetId`、`platform`、`engineName`、`engineSpiVersion` | 目标和引擎 | 换目标或换引擎失效。引擎发新版本不失效，版本号不在 key 里，只有名字和契约版本在 |
+| `targetId`、`platform`、`engineName`、`engineSpiVersion` | 目标和引擎 | 换目标或换引擎失效。引擎发新版本不失效，版本号不在 key 里，只有名字和契约版本在。`engineSpiVersion` 只在 0.26.1 的 key 里，见第 15 节 |
 | `kind` | 固定是 `act` | |
 | `callIndex` | 同样的指令加参数在这次尝试里是第几次出现 | 测试里重复调用同一条指令，各算一步 |
 | `instructionDigest` | 目标文字的 SHA-256，统一换行和 Unicode 形式、去掉首尾空白之后 | 改一个字就失效 |
@@ -461,9 +461,19 @@ cache: { mode: 'read-write', dir: '.e2e/cache', strict: false },
 | `packages/core/src/cache/decide.ts` | 回放前核对起点路由 |
 | `packages/core/src/cache/route.ts` | 把 URL 归约成路由 |
 | `packages/core/src/cache/trace.ts` | 条目格式 `trace-1` 和各个上限 |
+| `packages/core/src/cache/trace-read.ts` | 把存下来的条目读回类型：每个字段都校验，认不出的丢掉，不可信的整条不认 |
+| `packages/core/src/cache/tool-call.ts` | 录制里的只读项目工具调用：把输入和输出当纯 JSON 读和查 |
 | `packages/core/src/cache/store.ts` | 文件存储，原子写入 |
 | `packages/core/src/run/steps.ts` | 哪些步骤算"检查"，`verifies` 标记 |
 | `packages/core/src/agent/default-agent.ts` | 交接时给模型的开场白：已做的动作、停下的原因、"不要重做" |
 | `packages/core/src/agent/action-dispatcher.ts` | 每个动作前后的钩子 `onBeforeAction`、`onAction`，回放的动作也经过 |
 
-本文的数字都是在 e2e 0.26.1 上量的。仓库主分支领先一个版本，严格模式更严了：从没录过的步骤、有 `gap` 或 `truncated` 的步骤会以 `REPLAY_MISSING` 失败，不再交给模型。读源码时注意区分。
+## 15. 上游主分支和 0.26.1 的差别
+
+本文的数字都是在 e2e 0.26.1 上量的。2026-12-12 fork 合并了上游 129 个提交（到 `55085b7f8`，e2e 的版本号还是 0.26.1），之后主分支的规则和本文有几处不同，要等 0.27.0 发布才会到用户手里。每一条都是对着上游的改动读出来的，没有在主分支上实测。
+
+- **key 里不再有引擎契约版本。** `engineSpiVersion` 从 key 里拿掉了。另加了一项可选的 `actor`：一步跑在 `context.create()` 建的另一个上下文上时，记那个上下文的名字，测试自己的上下文没有这一项。条目的文件名是整个 key 的摘要，key 的字段变了文件名就变了。所以 0.26.1 录下的条目 0.27.0 找不到，升级之后每一步要由模型重录一次。抖音项目里那 6 条录制也是这样。
+- **只读的项目自定义工具调用也会录下来回放。** 条目里存工具的名字、输入和输出的摘要，不存输出本身。回放时把工具再调一遍，输出的摘要和录制时一样才往下走，不一样就在这里停下，交给模型。会改数据的工具调用和截图仍然记成 `gap`，录制到第一个 `gap` 为止，后面的动作不再存。
+- **严格模式更严。** 从没录过的步骤、有 `gap` 或 `truncated` 的步骤以 `REPLAY_MISSING` 失败，不再交给模型。
+
+其余的规则没有变。key 的其他字段、条目的上限、重新找控件的三档匹配、结束状态的核对、交接时给模型的开场白、录制什么时候写入和删除，这批提交都没有碰。

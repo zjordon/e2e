@@ -1,8 +1,8 @@
 # e2e 的 MCP 服务：机制，以及它和 skill、CLI 的分工
 
-写给想让编码 agent（Claude Code、Cursor 这类）用 e2e 操作真实应用的人。内容取自 fork 的源码（`packages/e2e/src/mcp/`、`packages/e2e/src/agent/interactive-step.ts`、`packages/e2e/src/session-tools/`、`packages/e2e/src/cli/`）、官方文档 `docs/reference/mcp.mdx` 和 `docs/coding-agents.mdx`，以及 skill 里的 `skills/e2e/references/mcp.md`。源码读的是 fork 的主分支（0.27.0 前后），项目里装的 0.26.1 核对过是同一套机制。例子来自抖音"暂存草稿"那个项目，背景见 [douyin-draft-e2e-plan.md](douyin-draft-e2e-plan.md)。
+写给想让编码 agent（Claude Code、Cursor 这类）用 e2e 操作真实应用的人。内容取自 fork 的源码（`packages/e2e/src/mcp/`、`packages/e2e/src/agent/interactive-step.ts`、`packages/e2e/src/session-tools/`、`packages/e2e/src/cli/`）、官方文档 `docs/reference/mcp.mdx` 和 `docs/coding-agents.mdx`，以及 skill 里的 `skills/e2e/references/mcp.md`。机制部分的源码是 2026-12-11 读的，当时是 0.27.0 之前的上游代码，项目里装的 0.26.1 核对过是同一套机制。例子来自抖音"暂存草稿"那个项目，背景见 [douyin-draft-e2e-plan.md](douyin-draft-e2e-plan.md)。
 
-三个问题各一节。第 1 节讲这台服务的机制，以及它是不是专门为"先探索、后写代码"准备的。第 2 节讲项目里已经有 skill 了，为什么还需要它。第 3 节讲它和 CLI 怎么分工，为什么不做成一条条 CLI 命令。
+三个问题各一节。第 1 节讲这台服务的机制，以及它是不是专门为"先探索、后写代码"准备的。第 2 节讲项目里已经有 skill 了，为什么还需要它。第 3 节讲它和 CLI 怎么分工，为什么不做成一条条 CLI 命令。第 4 节是 2026-12-12 合并上游之后，主分支和 0.26.1 的差别。
 
 ## 1. 机制
 
@@ -123,7 +123,15 @@ attempt → 引擎 → 浏览器
 
 反过来，MCP 不负责跑测试。skill 规定测试用 `npx e2e run` 跑，MCP 只在需要停到某一屏去看的时候才出手。
 
-## 4. 源码索引
+## 4. 上游主分支和 0.26.1 的差别
+
+2026-12-12 fork 合并了上游 129 个提交（到 `55085b7f8`，e2e 的版本号还是 0.26.1，下面这些要等 0.27.0 发布）。机制没有变：还是 4 个固定工具，会话还是一步由 `session-host` 执行的 act，每个调用排队执行，会话不调模型也不走缓存。变的是三处周边。每一条都是对着上游的改动读出来的，没有在主分支上实测。
+
+- **`run_code` 里多了一个 `context`。** 引擎的成员平铺在它上面，比如 `context.cookies()`、`context.setLocale()`。`browser`、`device`、`desktop`、`electron` 这些名字还能用，已经标成弃用。
+- **服务器自己的说明里多了"操作桌面应用"。** 没有项目也能开会话：`open_session {engine: "@e2e-dev/desktop", app: {bundleId: "…"}}`，另配了一个 `desktop-computer-use` 技能。第 1 节说它是通用机制的一种用法，上游自己把它往这个方向用了。
+- **`--headless` 正式弃用。** 它现在什么都不做，只打一条警告。会话默认就是无界面的。
+
+## 5. 源码索引
 
 | 文件 | 管什么 |
 |---|---|
